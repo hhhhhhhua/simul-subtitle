@@ -51,6 +51,15 @@ class Prefs(ctx: Context) : SessionPrefs {
         get() = sp.getBoolean("showStats", true)
         set(v) = sp.edit().putBoolean("showStats", v).apply()
 
+    /**
+     * Which screen the captions go on: [DISPLAY_AUTO] (a connected screen when one is there, else the phone),
+     * [DISPLAY_PHONE], or the display id of one connected screen. The overlay reads it when it is created and when
+     * screens come and go; a screen that is unplugged sends the captions back to the phone until it returns.
+     */
+    var captionDisplay: String
+        get() = sp.getString("captionDisplay", DISPLAY_AUTO)!!
+        set(v) = sp.edit().putString("captionDisplay", v).apply()
+
     /** Overlay position (top-left, px); -1 = default */
     var overlayX: Int
         get() = sp.getInt("overlayX", -1)
@@ -62,6 +71,13 @@ class Prefs(ctx: Context) : SessionPrefs {
     var overlayBottom: Int
         get() = sp.getInt("overlayBottom", -1)
         set(v) = sp.edit().putInt("overlayBottom", v).apply()
+    /**
+     * The screen [overlayX] / [overlayY] were measured on (a display id); -1 = none yet. A placement only applies to
+     * the screen it was made on: moving the captions to a connected screen starts from the default place there.
+     */
+    var overlayDisplay: Int
+        get() = sp.getInt("overlayDisplay", -1)
+        set(v) = sp.edit().putInt("overlayDisplay", v).apply()
 
     /** Overlay keeps old sentences until there are more than [keepSentences] AND more than [keepChars] characters. */
     override var keepSentences: Int
@@ -229,6 +245,12 @@ class Prefs(ctx: Context) : SessionPrefs {
         const val DEFAULT_WIDTH = 0.90f
         /** Width slider / resize range as a fraction of the screen width. */
         const val MIN_WIDTH = 0.40f
+        /** [captionDisplay]: a connected screen when there is one, else the phone; a connected screen named by its
+         *  display id; the phone. */
+        const val DISPLAY_AUTO = "auto"
+        const val DISPLAY_PHONE = "phone"
+        /** The phone's own screen: [overlayDisplay] stores this for a placement made there. */
+        const val DISPLAY_PHONE_ID = 0
     }
 }
 

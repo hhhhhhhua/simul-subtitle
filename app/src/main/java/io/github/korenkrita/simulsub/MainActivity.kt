@@ -88,6 +88,7 @@ class MainActivity : Activity() {
         permList = findViewById(R.id.permList)
         setupStyle()
         renderTranslate()
+        renderDisplays()
         findViewById<LinearLayout>(R.id.themeBox).apply {
             addView(hint("这个页面用白天还是夜间颜色。不影响悬浮字幕，字幕颜色在「字幕」里选。").apply { setPadding(0, 0, 0, (10 * dpx).toInt()) })
             // recreate re-reads resources with the new mode; the overlay lives in the service and is untouched
@@ -475,6 +476,8 @@ class MainActivity : Activity() {
         manualCheckStopped = isChangingConfigurations && updater.checkingManual
         updater.destroy()
         byokTest?.cancel(); byokTest = null
+        screensListener?.let { getSystemService(android.hardware.display.DisplayManager::class.java)?.unregisterDisplayListener(it) }
+        screensListener = null
         super.onDestroy()
     }
 
@@ -1547,6 +1550,62 @@ class MainActivity : Activity() {
             load(); apply()
         }
     }
+
+    // ---- which screen the captions go on ---------------------------------------------------------------------
+
+    /** A connected screen the captions may use, as the settings row lists it. */
+    private class Screen(val id: Int, val name: String, val w: Int, val h: Int)
+
+    /** The screens the captions can go on: the phone's own, and every connected one (HDMI, USB-C, a dock). */
+    private fun screens(): List<Screen> {
+        val dm = getSystemService(android.hardware.display.DisplayManager::class.java) ?: return listOf(phoneScreen())
+        val external = dm.getDisplays(android.hardware.display.DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+            .filter { it.isValid && it.displayId != android.view.Display.DEFAULT_DISPLAY }
+            // ColorOS's OneStep / cast screens are virtual and carry no EDID product info; a real cable always does
+            .filter { runCatching { it.deviceProductInfo != null }.getOrDefault(false) }
+            .sortedBy { it.displayId }
+            .map { Screen(it.displayId, it.name, it.width, it.height) }
+        return listOf(phoneScreen()) + external
+    }
+
+    private fun phoneScreen() = Screen(
+        Prefs.DISPLAY_PHONE_ID, "本机屏幕",
+        resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels,
+    )
+
+    /** "字幕显示在哪" in 设置 › 字幕 › 显示: 自动 / this phone / a particular connected screen. */
+    private fun renderDisplays() {
+        val box = findViewById<LinearLayout>(R.id.displayRow)
+        box.removeAllViews()
+        val all = screens()
+        val external = all.drop(1)
+        val mode = prefs.captionDisplay
+        // 自动 goes to the biggest connected screen; a chosen screen that is plugged out falls back to the phone and
+        // keeps its id, so plugging it back in takes the captions over again
+        val options = buildList {
+            add(Prefs.DISPLAY_AUTO to if (external.isEmpty()) "自动（现在只用本机屏幕）" else "自动（用 ${external.maxByOrNull { it.w.toLong() * it.h }!!.name}）")
+            add(Prefs.DISPLAY_PHONE to "只显示在本机屏幕上")
+            for (s in external) add(s.id.toString() to "${s.name}（${s.w}×${s.h}）")
+            // the chosen screen is gone: say so instead of silently showing a row that does nothing
+            if (mode.toIntOrNull() != null && all.none { it.id.toString() == mode }) {
+                add(mode to "已选的外接屏（现在没接，先用本机屏幕）")
+            }
+        }
+        box.addView(choice(options, mode) { if (prefs.captionDisplay != it) prefs.captionDisplay = it })
+        box.addView(hint(if (external.isEmpty()) {
+            "用 HDMI 或 USB-C 接一块屏幕后，可以在这里选它：字幕只出现在那块屏幕上，手机屏幕留着做别的。"
+        } else {
+            "字幕只显示在选好的屏幕上；手机屏幕可以做别的，两块屏幕互不影响。拔掉外接屏时字幕回到本机屏幕，重新插上再回去。"
+        }))
+        // plugged in / pulled out while this page is open: the row follows
+        screensListener?.let { getSystemService(android.hardware.display.DisplayManager::class.java)?.unregisterDisplayListener(it) }
+        screensListener = object : android.hardware.display.DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) { main.post { renderDisplays() } }
+            override fun onDisplayRemoved(displayId: Int) { main.post { renderDisplays() } }
+            override fun onDisplayChanged(displayId: Int) {}
+        }.also { getSystemService(android.hardware.display.DisplayManager::class.java)?.registerDisplayListener(it, main) }
+    }
+    private var screensListener: android.hardware.display.DisplayManager.DisplayListener? = null
 
     // ---- start ---------------------------------------------------------------------------------------------
 

@@ -386,6 +386,29 @@
 
                         <View style="@style/RowDivider" />
 
+                        <!-- which screen the captions go on: filled in by MainActivity.renderDisplays -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:paddingHorizontal="14dp"
+                            android:paddingTop="12dp"
+                            android:paddingBottom="12dp">
+
+                            <TextView
+                                style="@style/RowName"
+                                android:text="字幕显示在哪" />
+
+                            <LinearLayout
+                                android:id="@+id/displayRow"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="8dp"
+                                android:orientation="vertical" />
+                        </LinearLayout>
+
+                        <View style="@style/RowDivider" />
+
                         <!-- the size page: width, height and how much stays on screen -->
                         <LinearLayout
                             android:id="@+id/openSize"

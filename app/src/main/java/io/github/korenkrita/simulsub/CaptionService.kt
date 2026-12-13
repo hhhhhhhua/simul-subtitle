@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.hardware.display.DisplayManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
@@ -27,6 +28,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.util.Log
 import android.util.TypedValue
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -61,6 +63,9 @@ class CaptionService : Service(), SessionHost {
 
         startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         registerReceiver(screenOn, android.content.IntentFilter(Intent.ACTION_SCREEN_ON))
+        // a screen plugged in or pulled out: the captions follow (自动 switches screens, 外接屏 waits for one)
+        listenScreens = true
+        getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayListener, main)
         @Suppress("DEPRECATION")
         val data: Intent? = intent?.getParcelableExtra(EXTRA_DATA)
         val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
@@ -161,11 +166,16 @@ class CaptionService : Service(), SessionHost {
 
     override fun show(lines: List<CaptionLine>, diag: String?, mtLight: ServiceStatus.Light, jevLight: ServiceStatus.Light,
                       mtReason: String?, jevReason: String?) {
+        // the last update, so a window that moves to another screen shows the captions at once instead of "正在听…"
+        lastShown = Shown(lines, diag, mtLight, jevLight, mtReason, jevReason)
         val v = overlay ?: return
         v.setLines(lines.map { CaptionOverlayView.Line(it.zh, it.ja, it.isFinal, it.id) }, diag)
         relayoutCaptions()
         v.setServices(mtLight, jevLight, mtReason, jevReason)
     }
+    private class Shown(val lines: List<CaptionLine>, val diag: String?, val mt: ServiceStatus.Light,
+                        val jev: ServiceStatus.Light, val mtReason: String?, val jevReason: String?)
+    private var lastShown: Shown? = null
     // the captions and the message stay on the overlay until the user ends them (✕ or the notification)
     override fun ended() {
         main.post {
@@ -179,11 +189,50 @@ class CaptionService : Service(), SessionHost {
     override fun finished() { stopSelf() }
 
     private fun showOverlay() {
-        val wm = getSystemService(WindowManager::class.java)
-        val dm = resources.displayMetrics
-        val v = CaptionOverlayView(this, interactive = true)
+        val d = targetDisplay()
+        val ctx: Context = if (d == null) this else createDisplayContext(d)
+        val v = CaptionOverlayView(ctx, interactive = true)
         v.setColors(CaptionOverlayView.palette(prefs.palette))
         v.applyStyle(prefs.textSp.coerceIn(CaptionOverlayView.MIN_SP, CaptionOverlayView.MAX_SP), prefs.bgAlpha)
+        buildOverlay(ctx, v, if (d == null) Prefs.DISPLAY_PHONE_ID else d.displayId)
+        overlay = v
+        shownOn = if (d == null) Prefs.DISPLAY_PHONE_ID else d.displayId
+        // the captions the session last showed, so the new window is not blank until the next sentence
+        lastShown?.let { s ->
+            v.setLines(s.lines.map { CaptionOverlayView.Line(it.zh, it.ja, it.isFinal, it.id) }, s.diag)
+            v.setServices(s.mt, s.jev, s.mtReason, s.jevReason)
+            v.setPaused(paused); v.setPauseShown(!ended)
+        }
+    }
+
+    /**
+     * The screen the captions go on, from [Prefs.captionDisplay]. Null: the phone's own screen — 本机屏幕, or 自动 with
+     * nothing connected.
+     */
+    private fun targetDisplay(): Display? {
+        val mode = prefs.captionDisplay
+        if (mode == Prefs.DISPLAY_PHONE) return null
+        val dm = getSystemService(DisplayManager::class.java) ?: return null
+        // The system's presentation screens: HDMI, USB-C, a dock. Not the phone, and not (on ColorOS) the OneStep /
+        // cast screens — those are virtual and carry no EDID product info, while a real cable always does.
+        val external = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
+            .filter { it.isValid && it.displayId != Display.DEFAULT_DISPLAY }
+            .filter { runCatching { it.deviceProductInfo != null }.getOrDefault(false) }
+        // a particular screen that is plugged out: the phone shows the captions until it is back
+        val chosen = mode.toIntOrNull()?.let { id -> external.firstOrNull { it.displayId == id } }
+        if (chosen != null) return chosen
+        if (mode != Prefs.DISPLAY_AUTO) return null
+        return external.maxByOrNull { it.width.toLong() * it.height }
+    }
+
+    /**
+     * Adds the overlay window on [ctx]'s screen ([screenId], for the saved placement). Without a connected screen that
+     * is the phone's, exactly as before: the window's x/y are relative to the usable area (the frame that excludes the
+     * status and navigation bars).
+     */
+    private fun buildOverlay(ctx: Context, v: CaptionOverlayView, screenId: Int) {
+        val wm = ctx.getSystemService(WindowManager::class.java)
+        val dm = ctx.resources.displayMetrics
         // usable area: current window bounds (follows rotation) minus status / navigation bars. Only its size is
         // used: the overlay's x/y are already relative to that area (its parent frame excludes the bars).
         fun area(): android.graphics.Rect {
@@ -192,6 +241,8 @@ class CaptionService : Service(), SessionHost {
             val i = m.windowInsets.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout())
             return android.graphics.Rect(m.bounds.left + i.left, m.bounds.top + i.top, m.bounds.right - i.right, m.bounds.bottom - i.bottom)
         }
+        // a placement made on another screen (or before any) does not apply here: start from the default place
+        val placedHere = prefs.overlayDisplay == screenId
         var cardW = (area().width() * prefs.widthFrac).toInt()
         var toolbarShown = false
         val lp = WindowManager.LayoutParams(
@@ -202,8 +253,8 @@ class CaptionService : Service(), SessionHost {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = prefs.overlayX.takeIf { it >= 0 } ?: ((area().width() - cardW) / 2)
-            y = prefs.overlayY.takeIf { it >= 0 } ?: (area().height() * 2 / 3)
+            x = (prefs.overlayX.takeIf { placedHere && it >= 0 }) ?: ((area().width() - cardW) / 2)
+            y = (prefs.overlayY.takeIf { placedHere && it >= 0 }) ?: (area().height() * 2 / 3)
             // no system move animation: otherwise a card that grows upward first shows a frame grown downward and
             // then glides back for ~200 ms, and a drag lags behind the finger. Hidden API (allowed as "unsupported",
             // test-api); if a later Android refuses it, windows just animate their moves again.
@@ -259,6 +310,7 @@ class CaptionService : Service(), SessionHost {
         // where the card is now becomes the saved placement (its bottom edge too, for a card that keeps it)
         fun savePlace() {
             prefs.overlayX = shownX; prefs.overlayY = shownY; prefs.overlayBottom = shownY + v.measureCardHeight(cardW)
+            prefs.overlayDisplay = screenId // a placement belongs to the screen it was made on
         }
         // New text: a card that keeps its bottom edge moves its window in the same layout pass as the text grows.
         // (Placed from the top as always: a window placed from the bottom is measured against a parent frame that
@@ -318,6 +370,8 @@ class CaptionService : Service(), SessionHost {
                 "textSp", "bgAlpha" -> if (prefs.textSp != v.textSp || prefs.bgAlpha != v.bgAlpha)
                     v.applyStyle(prefs.textSp.coerceIn(CaptionOverlayView.MIN_SP, CaptionOverlayView.MAX_SP), prefs.bgAlpha)
                 "widthFrac" -> (area().width() * prefs.widthFrac).toInt().let { if (it != cardW) { cardW = it; layout() } }
+                // the captions move to the screen the setting now asks for (the session goes on, only the window moves)
+                "captionDisplay" -> main.post { if (overlay != null) { removeOverlay(); showOverlay() } }
                 "heightFrac" -> if (captionH == 0) { applyHeight(); layout(); anchor(); savePlace() }
                 "showJa", "showStats" -> { v.setShown(prefs.showJa, prefs.showStats); session.prefChanged(key) }
                 "palette" -> v.setColors(CaptionOverlayView.palette(prefs.palette))
@@ -329,18 +383,49 @@ class CaptionService : Service(), SessionHost {
         v.setCardWidth(cardW)
         applyHeight()
         wm.addView(v, lp)
-        overlay = v
         // a card saved in the lower half comes back with its bottom edge where it was, whatever its text is now
-        val savedTop = prefs.overlayY; val savedBottom = prefs.overlayBottom
+        val savedTop = if (placedHere) prefs.overlayY else -1; val savedBottom = if (placedHere) prefs.overlayBottom else -1
         val saved = savedTop >= 0 && savedBottom >= 0
         if (saved && prefs.heightFrac == 0f && (savedTop + savedBottom) / 2 > area().height() / 2) bottomY = savedBottom
         layout()
         if (!saved) anchor()
     }
 
+    /** Main thread: takes the overlay window off its screen (a move to another screen, or the end of the session). */
+    private fun removeOverlay() {
+        val v = overlay ?: return
+        prefListener?.let { prefs.unlisten(it) }; prefListener = null
+        onDisplayChanged = null
+        relayoutCaptions = {}
+        runCatching { (v.context.getSystemService(WindowManager::class.java) as WindowManager?)?.removeView(v) }
+        overlay = null
+    }
+
     private var onDisplayChanged: (() -> Unit)? = null
     /** After new captions are set: re-places a card that keeps its bottom edge (see showOverlay). */
     private var relayoutCaptions: () -> Unit = {}
+
+    /** true from the start until onDestroy: the screen listener is registered. */
+    private var listenScreens = false
+    /** The screen the captions are on now ([Prefs.DISPLAY_PHONE_ID]: the phone's). */
+    private var shownOn = Prefs.DISPLAY_PHONE_ID
+    /**
+     * A screen was plugged in or pulled out: the captions go wherever [Prefs.captionDisplay] now asks, if that is a
+     * different screen than the one they are on. Adding and removing both land here, and several events can follow
+     * one cable, so it only acts on a real change.
+     */
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) { follow() }
+        override fun onDisplayRemoved(displayId: Int) { follow() }
+        override fun onDisplayChanged(displayId: Int) {}
+        private fun follow() {
+            if (!listenScreens || overlay == null) return
+            val want = targetDisplay()?.displayId ?: Prefs.DISPLAY_PHONE_ID
+            if (want == shownOn) return
+            logInfo("captions move: display $shownOn → $want")
+            removeOverlay(); showOverlay()
+        }
+    }
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -355,13 +440,11 @@ class CaptionService : Service(), SessionHost {
         // finishes, waits for the pipeline workers and releases everything itself.
         session.stop()
         runCatching { unregisterReceiver(screenOn) }
+        if (listenScreens) { getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayListener); listenScreens = false }
         running = false; paused = false; ended = false
         projection?.stop()
         projection = null
-        prefListener?.let { prefs.unlisten(it) }; prefListener = null
-        onDisplayChanged = null
-        overlay?.let { getSystemService(WindowManager::class.java).removeView(it) }
-        overlay = null
+        removeOverlay()
         super.onDestroy()
     }
 
