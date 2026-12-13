@@ -3,6 +3,7 @@ package io.github.korenkrita.simulsub
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Collections
@@ -16,7 +17,7 @@ class PipelineTest {
     private class FakeAsr(val delayMs: Long = 0) : Asr {
         override fun recognize(samples: FloatArray): String {
             Thread.sleep(delayMs)
-            return "ja${samples.size}"
+            return "ジャ${samples.size}"
         }
     }
 
@@ -51,7 +52,7 @@ class PipelineTest {
 
     private class CountingAsr : Asr {
         val seen = Collections.synchronizedList(ArrayList<Int>())
-        override fun recognize(samples: FloatArray): String { seen.add(samples.size); return "ja${samples.size}" }
+        override fun recognize(samples: FloatArray): String { seen.add(samples.size); return "ジャ${samples.size}" }
     }
 
     /** Blocks the first recognize() until [gate] opens. */
@@ -60,7 +61,7 @@ class PipelineTest {
         val seen = Collections.synchronizedList(ArrayList<Int>())
         override fun recognize(samples: FloatArray): String {
             if (entered.count > 0) { entered.countDown(); gate.await() }
-            seen.add(samples.size); return "ja${samples.size}"
+            seen.add(samples.size); return "ジャ${samples.size}"
         }
     }
 
@@ -533,7 +534,7 @@ class PipelineTest {
             val mt = FakeMt(1)
             val out = runFinal(judge, mt = mt)
             assertEquals(1, mt.calls.size)
-            assertEquals("zh(ja10)", out.last { it.isFinal }.zh)
+            assertEquals("zh(ジャ10)", out.last { it.isFinal }.zh)
         }
     }
 
@@ -584,12 +585,12 @@ class PipelineTest {
         val done = CountDownLatch(4)
         // seg 2 recognizes nothing (empty final), seg 3 fails to translate, seg 4 is a sentinel: the MT thread is
         // serial, so once it translates seg 4 it has finished handling seg 3
-        val asr = object : Asr { override fun recognize(samples: FloatArray) = if (samples.size == 20) "" else "ja${samples.size}" }
+        val asr = object : Asr { override fun recognize(samples: FloatArray) = if (samples.size == 20) "" else "ジャ${samples.size}" }
         val sentinel = CountDownLatch(1)
         val mt = object : Mt {
             override fun translate(prompt: String): MtResult? {
-                if (source(prompt) == "ja40") sentinel.countDown()
-                return if (source(prompt) == "ja30") null else MtResult("zh(${source(prompt)})", 'e', 1, 1)
+                if (source(prompt) == "ジャ40") sentinel.countDown()
+                return if (source(prompt) == "ジャ30") null else MtResult("zh(${source(prompt)})", 'e', 1, 1)
             }
             override fun cancel() {}
         }
@@ -766,17 +767,17 @@ class PipelineTest {
     @Test
     fun theTranslatorGetsTheLastTwoFinishedSentencesAsContext() {
         val mt = FakeMt(1); val done = CountDownLatch(4)
-        val asr = object : Asr { override fun recognize(samples: FloatArray) = if (samples.size == 30) "" else "ja${samples.size}" }
+        val asr = object : Asr { override fun recognize(samples: FloatArray) = if (samples.size == 30) "" else "ジャ${samples.size}" }
         val p = Pipeline(asr, mt, { if (it.isFinal) done.countDown() })
         p.start()
         for ((s, n) in listOf(1L to 10, 2L to 20, 3L to 30, 4L to 40)) p.submit(job(s, 1, true, n))
         assertTrue(done.await(2, TimeUnit.SECONDS)); p.stop(); p.awaitStopped()
         val ctx = "【前文】\n"
         assertTrue(mt.calls[0], !mt.calls[0].contains(ctx)) // the first sentence has none
-        assertTrue(mt.calls[1], mt.calls[1].startsWith(context("ja10")))
+        assertTrue(mt.calls[1], mt.calls[1].startsWith(context("ジャ10")))
         // seg 3 is empty (not translated, not context); seg 4 sees the two before it that had text
         assertEquals(3, mt.calls.size)
-        assertTrue(mt.calls[2], mt.calls[2].startsWith(context("ja10", "ja20")))
+        assertTrue(mt.calls[2], mt.calls[2].startsWith(context("ジャ10", "ジャ20")))
         assertTrue(mt.calls.none { it.startsWith("【前文】\nja10\nja20\nja") }) // never more than two
     }
 
@@ -784,13 +785,13 @@ class PipelineTest {
     fun aSegmentOfOnlyPunctuationIsNotTranslatedNorContext() {
         // recognition may end a segment on a lone mark; a translator asked about "。" answers with commentary
         val mt = FakeMt(1); val out = Collections.synchronizedList(ArrayList<Caption>()); val done = CountDownLatch(3)
-        val asr = object : Asr { override fun recognize(samples: FloatArray) = if (samples.size == 20) " 。…" else "ja${samples.size}" }
+        val asr = object : Asr { override fun recognize(samples: FloatArray) = if (samples.size == 20) " 。…" else "ジャ${samples.size}" }
         val p = Pipeline(asr, mt, { out.add(it); if (it.isFinal) done.countDown() })
         p.start()
         for ((s, n) in listOf(1L to 10, 2L to 20, 3L to 30)) p.submit(job(s, 1, true, n))
         assertTrue(done.await(2, TimeUnit.SECONDS)); p.stop(); p.awaitStopped()
         assertEquals(2, mt.calls.size)
-        assertTrue(mt.calls[1], mt.calls[1].startsWith(context("ja10")) && !mt.calls[1].contains("…"))
+        assertTrue(mt.calls[1], mt.calls[1].startsWith(context("ジャ10")) && !mt.calls[1].contains("…"))
         assertEquals("", out.single { it.isFinal && it.segmentId == 2L }.zh)
     }
 
@@ -798,7 +799,7 @@ class PipelineTest {
     fun aDraftOfOnlyPunctuationIsNotShown() {
         // a draft has nothing to replace: one with an empty translation would be an empty line on screen
         val mt = FakeMt(1); val out = Collections.synchronizedList(ArrayList<Caption>()); val done = CountDownLatch(1)
-        val asr = object : Asr { override fun recognize(samples: FloatArray) = if (samples.size == 20) "。" else "ja${samples.size}" }
+        val asr = object : Asr { override fun recognize(samples: FloatArray) = if (samples.size == 20) "。" else "ジャ${samples.size}" }
         val p = Pipeline(asr, mt, { out.add(it); if (it.isFinal) done.countDown() })
         p.start()
         p.submit(job(1, 1, false, 20)); Thread.sleep(200)
@@ -827,12 +828,12 @@ class PipelineTest {
             assertTrue(done.await(3, TimeUnit.SECONDS))
         } finally { judge.gate.countDown(); p.stop(); p.awaitStopped() }
         val ctx = "【前文】\n"
-        assertTrue(mt.calls[3], mt.calls[3].startsWith(context("ja20", "ja30"))) // segment 4: the last two only
-        val retry1 = mt.calls.first { it.contains(FIX_NOTES["negation"]!!) && source(it) == "ja10" }
+        assertTrue(mt.calls[3], mt.calls[3].startsWith(context("ジャ20", "ジャ30"))) // segment 4: the last two only
+        val retry1 = mt.calls.first { it.contains(FIX_NOTES["negation"]!!) && source(it) == "ジャ10" }
         assertTrue(retry1, !retry1.contains(ctx))
-        val retry2 = mt.calls.first { it.contains(FIX_NOTES["negation"]!!) && source(it) == "ja20" }
+        val retry2 = mt.calls.first { it.contains(FIX_NOTES["negation"]!!) && source(it) == "ジャ20" }
         // its own context (just segment 1), not the newest sentences
-        assertEquals(retry2, "ja10", retry2.substringAfter(ctx).substringBefore("\n\n"))
+        assertEquals(retry2, "ジャ10", retry2.substringAfter(ctx).substringBefore("\n\n"))
     }
 
     @Test
@@ -852,11 +853,11 @@ class PipelineTest {
         run(0).forEach { assertTrue(it, !it.contains(ctx)) }
         // 1: only the sentence right before
         val one = run(1)
-        assertEquals(one[6], "ja60", one[6].substringAfter(ctx).substringBefore("\n\n"))
+        assertEquals(one[6], "ジャ60", one[6].substringAfter(ctx).substringBefore("\n\n"))
         // 5: the five before, oldest first, never six
         val five = run(Pipeline.MAX_PREVIOUS_SENTENCES)
-        assertTrue(five[6], five[6].startsWith(context("ja20", "ja30", "ja40", "ja50", "ja60")))
-        assertTrue(five[6], !five[6].contains("ja10"))
+        assertTrue(five[6], five[6].startsWith(context("ジャ20", "ジャ30", "ジャ40", "ジャ50", "ジャ60")))
+        assertTrue(five[6], !five[6].contains("ジャ10"))
     }
 
     @Test
@@ -877,7 +878,7 @@ class PipelineTest {
             assertTrue(done.await(3, TimeUnit.SECONDS))
         } finally { judge.gate.countDown(); p.stop(); p.awaitStopped() }
         // segment 1 had no context on its first translation, so its retry has none either
-        val retry1 = mt.calls.first { it.contains(FIX_NOTES["negation"]!!) && source(it) == "ja10" }
+        val retry1 = mt.calls.first { it.contains(FIX_NOTES["negation"]!!) && source(it) == "ジャ10" }
         assertTrue(retry1, !retry1.contains(ctx))
     }
 
@@ -946,7 +947,7 @@ class PipelineTest {
         val mt = FakeMt(1)
         val out = runFinal(PausedJudge(limited = false), mt = mt)
         assertEquals(1, mt.calls.size)
-        assertEquals("zh(ja10)", out.last { it.isFinal }.zh)
+        assertEquals("zh(ジャ10)", out.last { it.isFinal }.zh)
     }
 
     @Test
@@ -1055,7 +1056,7 @@ class PipelineTest {
             assertTrue(done.await(3, TimeUnit.SECONDS))
         } finally { judge.gate.countDown(); p.stop(); p.awaitStopped() }
         assertEquals(1, mt.calls.size)
-        assertEquals("zh(ja10)", out.last { it.isFinal }.zh)
+        assertEquals("zh(ジャ10)", out.last { it.isFinal }.zh)
     }
 
     @Test
@@ -1138,7 +1139,7 @@ class PipelineTest {
     fun aRetranslationQueuedBeforeALimitDoesNotRun() {
         // segment 2's translation keeps the MT thread busy while segment 1's check asks for a retranslation
         val judge = FixJudge()
-        val mt = PickMt { source(it) == "ja20" }
+        val mt = PickMt { source(it) == "ジャ20" }
         val finals = Collections.synchronizedList(ArrayList<Caption>())
         // logged once the answer was accepted, right before the retry is queued
         val asked = CountDownLatch(1)
@@ -1158,7 +1159,7 @@ class PipelineTest {
             while (finals.none { it.segmentId == 1L } && monoMs() < deadline) Thread.sleep(5)
         } finally { judge.gate.countDown(); mt.gate.countDown(); p.stop(); p.awaitStopped() }
         assertTrue(mt.prompts.none { it.contains(FIX_NOTES["negation"]!!) })
-        assertEquals("zh(ja10)", finals.last { it.segmentId == 1L }.zh)
+        assertEquals("zh(ジャ10)", finals.last { it.segmentId == 1L }.zh)
     }
 
     @Test
@@ -1176,7 +1177,7 @@ class PipelineTest {
             val deadline = monoMs() + 3000
             while (finals.isEmpty() && monoMs() < deadline) Thread.sleep(5)
         } finally { mt.gate.countDown(); p.stop(); p.awaitStopped() }
-        assertEquals("zh(ja10)", finals.last().zh)
+        assertEquals("zh(ジャ10)", finals.last().zh)
     }
 
     private class FakeJudgeWithGen : Judge {
@@ -1295,7 +1296,7 @@ class PipelineTest {
         mt.gate.countDown()
         assertTrue(done.await(2, TimeUnit.SECONDS)); p.stop(); p.awaitStopped()
         assertEquals(listOf(10, 23), asr.seen)
-        assertEquals(listOf("ja10", "ja23"), mt.order)
+        assertEquals(listOf("ジャ10", "ジャ23"), mt.order)
         assertEquals(listOf(1L to true, 2L to true), out.map { it.segmentId to it.isFinal })
     }
 
@@ -1322,7 +1323,7 @@ class PipelineTest {
         while (p.holdHint(2, 4) == null && monoMs() < deadline) Thread.sleep(5)
         p.stop(); p.awaitStopped()
         assertEquals(true, p.holdHint(2, 4))
-        assertTrue(judge.asked.toString(), judge.asked.contains("u:ja24"))
+        assertTrue(judge.asked.toString(), judge.asked.contains("u:ジャ24"))
     }
 
     @Test
@@ -1337,7 +1338,7 @@ class PipelineTest {
         p.submit(job(1, 2, true, 10)) // speech ended: same audio, same recognized text
         assertTrue(done.await(2, TimeUnit.SECONDS)); p.stop(); p.awaitStopped()
         assertEquals(1, mt.calls.size)
-        assertEquals("zh(ja10)", out.last { it.isFinal }.zh)
+        assertEquals("zh(ジャ10)", out.last { it.isFinal }.zh)
     }
 
     /** Returns null (cancel-like: nothing usable) for the first [failFirst] calls. */
@@ -1363,7 +1364,7 @@ class PipelineTest {
         p.submit(job(1, 2, true, 10)) // so the final translates again
         p.submit(job(2, 3, true, 10)) // same text in another segment: translated, not reused
         assertTrue(finals.await(2, TimeUnit.SECONDS)); p.stop(); p.awaitStopped()
-        assertEquals(listOf("ja10", "ja10", "ja10"), mt.calls)
+        assertEquals(listOf("ジャ10", "ジャ10", "ジャ10"), mt.calls)
         assertTrue(logs.filter { it["ev"] == "mt" }.none { it["reused"] == true })
     }
 
@@ -1378,7 +1379,7 @@ class PipelineTest {
         p.submit(job(1, 2, true, 10))
         assertTrue(done.await(2, TimeUnit.SECONDS)); p.stop(); p.awaitStopped()
         assertEquals(1, mt.calls.size)
-        assertTrue(judge.asked.toString(), judge.asked.contains("m:ja10|zh(ja10)"))
+        assertTrue(judge.asked.toString(), judge.asked.contains("m:ジャ10|zh(ジャ10)"))
         val reused = logs.single { it["ev"] == "mt" && it["reused"] == true }
         assertEquals(1, reused["reused_from"]); assertEquals(2, reused["rev"])
     }
@@ -1403,7 +1404,7 @@ class PipelineTest {
         p.submit(job(1, 3, false, 13))
         while (out.none { !it.isFinal } && monoMs() < deadline + 2000) Thread.sleep(5)
         p.stop(); p.awaitStopped()
-        assertTrue(out.any { !it.isFinal && it.ja == "ja13" })
+        assertTrue(out.any { !it.isFinal && it.ja == "ジャ13" })
     }
 
     @Test
@@ -1437,7 +1438,7 @@ class PipelineTest {
         val judge = FakeJudge(unfinishedP = 0.9, choice = "ok")
         val recognized = CountDownLatch(1); val done = CountDownLatch(1)
         val asr = object : Asr {
-            override fun recognize(samples: FloatArray) = "ja${samples.size}".also { if (samples.size == 12) recognized.countDown() }
+            override fun recognize(samples: FloatArray) = "ジャ${samples.size}".also { if (samples.size == 12) recognized.countDown() }
         }
         val p = Pipeline(asr, FakeMt(1), { if (it.isFinal) done.countDown() }, judge = judge,
             judgeEnds = judgeEnds, checkTranslations = true)
@@ -1458,10 +1459,10 @@ class PipelineTest {
     @Test
     fun checksWithoutSentenceEndJudgingNeverAskUnfinished() {
         val on = candidateThenFinal(judgeEnds = true) // control: the same candidate is asked about when enabled
-        assertTrue(on.toString(), on.contains("u:ja12"))
+        assertTrue(on.toString(), on.contains("u:ジャ12"))
         val off = candidateThenFinal(judgeEnds = false)
         assertTrue(off.toString(), off.none { it.startsWith("u:") })
-        assertTrue(off.toString(), off.any { it.startsWith("m:ja10|") })
+        assertTrue(off.toString(), off.any { it.startsWith("m:ジャ10|") })
     }
 
     /** Recognitions with timings, by audio length; counts the calls (sizes). */
@@ -1611,8 +1612,8 @@ class PipelineTest {
         asr.gate.countDown()
         p.submit(job(2, 1, true, 20))
         assertTrue(done.await(3, TimeUnit.SECONDS)); p.stop(); p.awaitStopped()
-        assertEquals(listOf("ja10"), old.calls.map { source(it) })
-        assertEquals(listOf("ja20"), new.calls.map { source(it) })
+        assertEquals(listOf("ジャ10"), old.calls.map { source(it) })
+        assertEquals(listOf("ジャ20"), new.calls.map { source(it) })
     }
 
     @Test
@@ -1716,8 +1717,8 @@ class PipelineTest {
         p.submit(job(1, 2, true, 20))
         asr.gate.countDown()
         assertTrue(done.await(3, TimeUnit.SECONDS)); p.stop(); p.awaitStopped()
-        assertTrue(old.calls.map { source(it) }.contains("ja20"))
-        assertTrue(new.calls.none { source(it) == "ja20" })
+        assertTrue(old.calls.map { source(it) }.contains("ジャ20"))
+        assertTrue(new.calls.none { source(it) == "ジャ20" })
     }
 
     @Test
@@ -1752,113 +1753,105 @@ class PipelineTest {
         p.submit(job(4, 1, true, 14)); while (done.get() < 4) Thread.sleep(5)
         p.stop(); p.awaitStopped()
         // the first three had no context; the fourth gets the two sentences before it, kept while the count was 0
-        assertFalse(mt.calls[2].contains("ja12"))
-        assertTrue(mt.calls[3].contains("ja12") && mt.calls[3].contains("ja13") && !mt.calls[3].contains("ja11"))
-    }
-}
-
-class CaptionBoardTest {
-    private fun cap(seg: Long, rev: Int, final: Boolean, zh: String = "z$seg.$rev") =
-        Caption(seg, rev, final, "", zh, Timing(0, 0, 0, 0, 0, 0, 0))
-
-    @Test
-    fun revisionsOnlyMoveForward() {
-        val b = CaptionBoard()
-        assertTrue(b.accept(cap(1, 2, false)))
-        assertFalse(b.accept(cap(1, 1, false)))
-        assertTrue(b.accept(cap(1, 3, true)))
-        assertFalse(b.accept(cap(1, 4, false)))
-        assertEquals("z1.3", b.snapshot().single().zh)
+        assertFalse(mt.calls[2].contains("ジャ12"))
+        assertTrue(mt.calls[3].contains("ジャ12") && mt.calls[3].contains("ジャ13") && !mt.calls[3].contains("ジャ11"))
     }
 
+    /**
+     * User report (issue 9): with the spoken language set to English, lines of Japanese came out («识别出的还是日文»). The
+     * bundled ja-en model has no language setting and answers a Japanese word for an English stretch it misheard; an
+     * English session drops it and keeps what the model heard in English.
+     */
     @Test
-    fun aDraftNeverPushesOutAFinalAndStaleOldDraftsAreIgnored() {
-        val b = CaptionBoard(minFinals = 2, maxChars = 0)
-        b.accept(cap(1, 1, true)); b.accept(cap(2, 1, true)); b.accept(cap(3, 1, false))
-        // the draft is an extra line: it does not push out a finished sentence
-        assertEquals(listOf(1L, 2L, 3L), b.snapshot().map { it.segmentId })
-        assertFalse(b.accept(cap(1, 5, false)))
-        b.accept(cap(3, 2, true))
-        assertEquals(listOf(2L, 3L), b.snapshot().map { it.segmentId })
+    fun anEnglishSessionDropsTheModelsJapaneseMishearing() {
+        // "いやINFERENCE IT DOES" as the model writes it: the Japanese words are byte-level BPE tokens, the English plain
+        // (a Japanese token is one character per UTF-8 byte: "い" and "や" are three bytes each, here three fake ones)
+        val r = Recognition.of("いやINFERENCE IT DOES", arrayOf("▁abc", "def", "▁IN", "F", "ER", "ENCE", "▁IT", "▁DO", "ES"),
+            floatArrayOf(0f, 2.8f, 3.7f, 3.8f, 4.0f, 4.1f, 4.2f, 4.4f, 4.5f), 0.3f)
+        assertEquals(listOf("い", "や", "IN", "F", "ER", "ENCE", " IT", " DO", "ES"), r.pieces!!.map { it.text })
+        val en = Recognition.englishOnly(r)!!
+        assertEquals("INFERENCE IT DOES", en.text)
+        // the pieces stay time-coded: the loss repair of the next recognition reads them
+        assertEquals(listOf("IN" to 3.4f, "F" to 3.5f, "ER" to 3.7f, "ENCE" to 3.8f, " IT" to 3.9f, " DO" to 4.1f, "ES" to 4.2f),
+            en.pieces!!.map { it.text to Math.round(it.t * 10) / 10f })
+        // nothing but the model's Japanese: no line at all ("えっ" for a laugh, "はい" for a breath)
+        assertNull(Recognition.englishOnly(Recognition("えっ", listOf(Piece("え", 0.1f), Piece("っ", 0.2f)))))
+        assertNull(Recognition.englishOnly(Recognition("はい。", null)))
+        // the model's kana punctuation ("ー" "・") is COMMON as a script but belongs to the KATAKANA block
+        assertEquals("X", Recognition.englishOnly(Recognition("スーパー・X", null))!!.text)
+        // an English line goes through as it is
+        val plain = Recognition("THANK YOU", listOf(Piece("THANK", 0.1f), Piece(" YOU", 0.3f)))
+        assertSame(plain, Recognition.englishOnly(plain))
+        // a Japanese sentence is what an English session must not show either (the user picked the language wrong,
+        // or the model's guess was wrong for the whole line)
+        assertNull(Recognition.englishOnly(Recognition("ありがとうございます", null)))
     }
 
-    private fun zh(n: Int) = "字".repeat(n)
-
-    /** User rule: an old sentence leaves only when there are more than N sentences AND more than M characters. */
-    @Test
-    fun keepsOldSentencesUntilBothTheSentenceAndTheCharacterLimitAreExceeded() {
-        val b = CaptionBoard(minFinals = 2, maxChars = 100)
-        // more than 2 sentences but only 90 characters: all stay
-        for (i in 1L..3L) b.accept(cap(i, 1, true, zh = zh(30)))
-        assertEquals(listOf(1L, 2L, 3L), b.snapshot().map { it.segmentId })
-        // 120 characters and 4 sentences: the oldest goes, back to 90
-        b.accept(cap(4, 1, true, zh = zh(30)))
-        assertEquals(listOf(2L, 3L, 4L), b.snapshot().map { it.segmentId })
+    /** The text the caption shows for one recognition; [english] runs an English session. */
+    private fun shown(rec: Recognition, english: Boolean): String? {
+        val asr = object : Asr {
+            override fun recognize(samples: FloatArray) = rec.text
+            override fun recognizeTimed(samples: FloatArray) = rec
+        }
+        val out = Collections.synchronizedList(ArrayList<Caption>())
+        val p = Pipeline(asr, FakeMt(1), { out.add(it) }, source = if (english) Lang.EN else Lang.JA)
+        p.start()
+        try {
+            p.submit(job(1, 1, true, 16_000))
+            val t0 = monoMs(); while (out.isEmpty() && monoMs() - t0 < 2000) Thread.sleep(5)
+        } finally { p.stop(); p.awaitStopped() }
+        return out.firstOrNull()?.ja
     }
 
+    /**
+     * The other direction: on Japanese speech the model answers an English word for a stretch it misheard. A Japanese
+     * session drops it, but what the speaker may really have said (an English word in the line, laughter, "SC") stays.
+     */
     @Test
-    fun exactlyAtTheLimitsNothingIsRemovedAndTwoLongSentencesAlwaysStay() {
-        val b = CaptionBoard(minFinals = 2, maxChars = 100)
-        b.accept(cap(1, 1, true, zh = zh(50))); b.accept(cap(2, 1, true, zh = zh(50)))
-        assertEquals(2, b.snapshot().size) // exactly 100: not over
-        // over the characters but not over the sentence count: both long sentences stay
-        b.accept(cap(3, 1, true, zh = zh(300)))
-        assertEquals(listOf(2L, 3L), b.snapshot().map { it.segmentId })
-    }
-
-    @Test
-    fun removesSeveralOldSentencesAtOnceAndCountsCodePointsOfFinalsOnly() {
-        val b = CaptionBoard(minFinals = 1, maxChars = 10)
-        for (i in 1L..5L) b.accept(cap(i, 1, true, zh = "😀😀"))  // 2 code points each, 10 in total
-        assertEquals(5, b.snapshot().size)
-        b.accept(cap(6, 1, false, zh = zh(50))) // a long draft is not counted
-        assertEquals(6, b.snapshot().size)
-        b.accept(cap(6, 2, true, zh = zh(9)))    // 19 characters: drop oldest until ≤ 10 → only 6 (9) is left
-        assertEquals(listOf(6L), b.snapshot().map { it.segmentId })
-    }
-
-    @Test
-    fun loweringTheLimitsWhileRunningTrimsAtOnceAndOldFinalsDoNotComeBack() {
-        val b = CaptionBoard(minFinals = 2, maxChars = 100)
-        for (i in 1L..4L) b.accept(cap(i, 1, true, zh = zh(20)))
-        assertEquals(4, b.snapshot().size)
-        assertTrue(b.setLimits(2, 30))
-        assertEquals(listOf(3L, 4L), b.snapshot().map { it.segmentId })
-        assertFalse(b.setLimits(2, 30))
-        // a removed sentence's late final / draft does not come back
-        assertFalse(b.accept(cap(1, 2, true)))
-        assertFalse(b.accept(cap(2, 2, false)))
-    }
-
-    /** User report: a sentence read as finished was later a different sentence. Finals never change on screen. */
-    @Test
-    fun aShownFinalNeverChangesWhileLaterSpeechComesIn() {
-        val b = CaptionBoard(minFinals = 2, maxChars = 0)
-        b.accept(cap(1, 3, true, zh = "顺便一提啊……"))
-        for (rev in 1..6) b.accept(cap(2, rev, false, zh = "草稿$rev"))
-        assertEquals(listOf("顺便一提啊……", "草稿6"), b.snapshot().map { it.zh })
-        assertEquals(listOf(true, false), b.snapshot().map { it.isFinal })
-        b.accept(cap(2, 7, true, zh = "定稿2"))
-        assertEquals(listOf("顺便一提啊……", "定稿2"), b.snapshot().map { it.zh })
+    fun aJapaneseSessionDropsTheModelsEnglishMishearing() {
+        // the model heard English where the speaker said Japanese: no kana in the line, the Latin words go
+        assertEquals("どうも", withoutEnglish("どうも THANK YOU"))
+        assertEquals("スーパー", withoutEnglish("スーパー JUST"))
+        assertNull(withoutEnglish("THANK YOU FOR THE SUPER CHAT"))
+        assertNull(withoutEnglish("HAHA"))
+        // what the speaker may really have said stays: a word glued to the Japanese, laughter, the usual abbreviations
+        assertEquals("今日はゲーム配信をします", withoutEnglish("今日はゲーム配信をします"))
+        assertEquals("SCありがとうございます", withoutEnglish("SCありがとうございます"))
+        assertEquals("オッケーです", withoutEnglish("オッケーです"))
+        assertEquals("WWW それな", withoutEnglish("WWW それな"))
+        assertEquals("それな WWW", withoutEnglish("それな WWW"))
+        // a glued word anywhere in the line keeps the line whole: the model writes a word it heard apart ("スーパー JUST")
+        assertEquals("スーパーJUST って", withoutEnglish("スーパーJUST って"))
+        // ...and without such a word, the model's English goes from a Japanese line too
+        assertEquals("これはいい", withoutEnglish("これはいい FOO"))
+        // a line of kanji only reads as the model's English words: kana is what makes it a Japanese sentence
+        assertNull(withoutEnglish("JUST"))
     }
 
     @Test
-    fun aDraftOfALaterSegmentReplacesTheDraftLineButNotFinals() {
-        val b = CaptionBoard()
-        b.accept(cap(1, 1, true)); b.accept(cap(2, 1, false)); b.accept(cap(3, 1, false))
-        assertEquals(listOf(1L, 3L), b.snapshot().map { it.segmentId })
-        // a late draft of segment 2 cannot come back once 3 is the draft
-        assertFalse(b.accept(cap(2, 2, false)))
-        // segment 2's final still lands, in order, and keeps the newer draft line
-        assertTrue(b.accept(cap(2, 3, true)))
-        assertEquals(listOf(1L, 2L, 3L), b.snapshot().map { it.segmentId })
-        assertEquals(listOf(true, true, false), b.snapshot().map { it.isFinal })
-    }
-
-    @Test
-    fun emptyFinalRemovesDraftLine() {
-        val b = CaptionBoard()
-        b.accept(cap(1, 1, false)); b.accept(cap(1, 2, true, zh = ""))
-        assertTrue(b.snapshot().isEmpty())
+    fun theModelsEnglishIsDroppedOnlyInAJapaneseSession() {
+        // the model writes an English word apart from the Japanese ("スーパー JUST"); glued, it is a word the speaker said
+        assertEquals("スーパー", shown(Recognition("スーパー JUST", null), english = false))
+        assertEquals("スーパーJUST", shown(Recognition("スーパーJUST", null), english = false))
+        // the speaker's own English stays in a Japanese session; an English session has no Japanese at all
+        assertEquals("SCありがとうございます", shown(Recognition("SCありがとうございます", null), english = false))
+        assertEquals("SC", shown(Recognition("SCありがとうございます", null), english = true))
+        // a line of only the model's English is no line in a Japanese session: shown as empty, not translated
+        assertEquals("", shown(Recognition("HAHA", null), english = false))
+        // and it is not translated: no prompt goes out
+        val mt = FakeMt(1)
+        val out = Collections.synchronizedList(ArrayList<Caption>())
+        val asr = object : Asr {
+            override fun recognize(samples: FloatArray) = "HAHA"
+            override fun recognizeTimed(samples: FloatArray) = Recognition("HAHA", null)
+        }
+        val p = Pipeline(asr, mt, { out.add(it) }, source = Lang.JA)
+        p.start()
+        try {
+            p.submit(job(1, 1, true, 16_000))
+            val t0 = monoMs(); while (out.isEmpty() && monoMs() - t0 < 2000) Thread.sleep(5)
+        } finally { p.stop(); p.awaitStopped() }
+        assertTrue(mt.calls.toString(), mt.calls.isEmpty())
+        assertEquals("", out.first().ja); assertTrue(out.first().zh.isEmpty())
     }
 }

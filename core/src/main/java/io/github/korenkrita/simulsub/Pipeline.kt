@@ -55,6 +55,95 @@ interface Asr {
     fun recognizeTimed(samples: FloatArray): Recognition = Recognition(recognize(samples), null)
 }
 
+/**
+ * [c] is a character the bundled model writes in Japanese: kanji or kana (it writes English in Latin capitals and
+ * Japanese without spaces). The "ー" and "・" of its kana belong to the KATAKANA block although their script is COMMON.
+ */
+fun isJapaneseChar(c: Char): Boolean = when {
+    Character.UnicodeScript.of(c.code).let {
+        it == Character.UnicodeScript.HAN || it == Character.UnicodeScript.HIRAGANA || it == Character.UnicodeScript.KATAKANA
+    } -> true
+    else -> Character.UnicodeBlock.of(c) == Character.UnicodeBlock.KATAKANA
+}
+
+/**
+ * [text] without the Japanese it contains, for an English session: the bundled model has no language setting, and on
+ * English speech it sometimes answers a Japanese word for a stretch it misheard ("えっ", "はい", "いやLIKE A…"), which
+ * is the model's, not the speaker's. A run of Japanese goes; where its removal would leave two words apart, as in
+ * "LIKE いや A", one of the two spaces goes too. Null when nothing is left.
+ */
+fun withoutJapanese(text: String): String? {
+    val out = StringBuilder()
+    var i = 0
+    while (i < text.length) {
+        if (!isJapaneseChar(text[i])) { out.append(text[i++]); continue }
+        while (i < text.length && isJapaneseChar(text[i])) i++
+        // the model put a space on each side of its Japanese word: "… いや LIKE …" is left with one
+        if (out.isNotEmpty() && out.last() == ' ' && i < text.length && text[i] == ' ') i++
+    }
+    return out.toString().replace(Regex(" {2,}"), " ").trim().ifEmpty { null }
+}
+
+/**
+ * [c] is a Latin letter the model writes for English: the letters of its plain-text tokens (it writes English in Latin
+ * capitals, its Japanese in kanji and kana). Accented Latin letters are left out on purpose: the model's English tokens
+ * do not have them, while a Japanese word does (the "ě" of its byte-level BPE), and a byte-kind character is no word.
+ */
+fun isLatinChar(c: Char): Boolean = c in 'A'..'Z' || c in 'a'..'z'
+
+/** The model's English words a Japanese speaker often really says: laughter and the usual abbreviations. */
+private val KEEP_LATIN = setOf("W", "WW", "WWW", "WWWW", "WWWWW", "LOL", "OK", "NG", "GG", "SC", "BGM", "AI", "VR", "VTUBER", "SE", "OP", "ED")
+
+/**
+ * [text] without the English words it contains, for a Japanese session: on Japanese speech the model sometimes answers
+ * a short English word for a stretch it misheard ("スパチャすら" → "スーパーJUST", a laugh as "HAHA"). Only a whole
+ * Latin word goes, with the space the model put around it; [KEEP_LATIN] stays.
+ *
+ * What the speaker may really have said stays too: a word its line writes inside the Japanese, its letters touching
+ * kana or kanji ("SCありがとう", "ggです"), keeps that line as it is. A word standing apart with a space on each side
+ * ("スーパー JUST") is the model's, and goes. Null when nothing is left.
+ */
+fun withoutEnglish(text: String): String? {
+    // the model's English outweighs the Japanese: "CONTROL SEE CECY DOESN'T SET DOWN そんなに" is its English with a
+    // Japanese tail, not a Japanese line with an English word, and no part of it is the speaker's
+    if (englishDominated(text)) return null
+    // a word written inside the Japanese sentence, its letters touching it: the speaker's, so the line is kept whole
+    if (text.zipWithNext().any { (a, b) -> isLatinChar(a) && isJapaneseChar(b) || isJapaneseChar(a) && isLatinChar(b) })
+        return text
+    val out = StringBuilder()
+    var i = 0
+    while (i < text.length) {
+        if (!isLatinChar(text[i])) { out.append(text[i++]); continue }
+        val start = i
+        while (i < text.length && isLatinChar(text[i])) i++
+        val word = text.substring(start, i)
+        if (word.uppercase() in KEEP_LATIN) out.append(word)
+        // the model put a space on each side of the word: one is left, as [withoutJapanese] does
+        else if (out.isNotEmpty() && out.last() == ' ' && i < text.length && text[i] == ' ') i++
+    }
+    val left = out.toString().replace(Regex(" {2,}"), " ").trim()
+    if (left.isEmpty() || englishDominated(left)) return null
+    return left
+}
+
+/**
+ * The model's English outweighs the Japanese in [text]: a run or two of extra Latin words means the line is English,
+ * with a Japanese word or two the model put in at the end ("… DOESN'T SET DOWN そんなに"), rather than a Japanese
+ * sentence with an English word in it ("どうも THANK YOU"). The model writes its English in words of several letters,
+ * its Japanese in runs of them (kanji and kana), so the run count is the yardstick. One more English word than Japanese
+ * runs is not enough: "どうも THANK YOU" keeps its どうも.
+ */
+private fun englishDominated(text: String): Boolean {
+    var words = 0; var runs = 0; var inWord = false; var inRun = false
+    for (c in text) {
+        val latin = isLatinChar(c)
+        if (latin && !inWord) words++
+        if (!latin && isJapaneseChar(c) && !inRun) runs++
+        inWord = latin; inRun = isJapaneseChar(c)
+    }
+    return words > runs + 1
+}
+
 /** A piece of recognized text and when it starts, in seconds from the start of the recognized audio. */
 class Piece(val text: String, val t: Float)
 
@@ -112,6 +201,57 @@ class Recognition(val text: String, val pieces: List<Piece>?) {
             if (pos != bytes.size) return Recognition(text, null)
             if (pieces.size > 1 && pieces[0].t <= -pad + 0.05f) pieces[0] = Piece(pieces[0].text, pieces[1].t - 0.1f)
             return Recognition(text, pieces)
+        }
+
+        /**
+         * [r] with the model's Japanese taken out, for an English session (see [withoutJapanese]): the text and the
+         * pieces, each piece keeping the part the text kept of it at its own time, so the loss repair of a later,
+         * longer recognition cannot bring the Japanese back. A result without pieces gets its text only. Null when
+         * nothing is left: the line was the model's Japanese word for what it misheard.
+         */
+        fun englishOnly(r: Recognition): Recognition? {
+            if (r.text.none(::isJapaneseChar)) return r
+            val text = withoutJapanese(r.text) ?: return null
+            // what is left of "はい。" is its "。": no word at all
+            if (text.none { it.isLetterOrDigit() }) return null
+            return Recognition(text, r.pieces?.let { cutPieces(it, ::isJapaneseChar) })
+        }
+
+        /**
+         * [r] with the model's English taken out, for a Japanese session (see [withoutEnglish]): the text by the same
+         * rule, the pieces cut to match. Null when the line was nothing but the model's English word.
+         */
+        fun japaneseOnly(r: Recognition): Recognition? {
+            // the model's English is written with spaces around it; a word touching kana or kanji is the speaker's (see
+            // [withoutEnglish]), whatever its kind of letter
+            if (r.text.none(::isLatinChar)) return r
+            val text = withoutEnglish(r.text) ?: return null
+            // a line the filter kept whole (an English word the speaker said): its pieces are unchanged
+            if (text == r.text) return r
+            // what is left of "OK。" is its "。": no word at all
+            if (text.none { it.isLetterOrDigit() }) return null
+            return Recognition(text, r.pieces?.let { cutPieces(it, ::isLatinChar) })
+        }
+
+        /** [pieces] with every character [drop] says to take out removed; null when none is left. */
+        private fun cutPieces(pieces: List<Piece>, drop: (Char) -> Boolean): List<Piece>? {
+            val out = pieces.mapNotNull { p ->
+                p.text.filterNot(drop).takeIf { it.isNotBlank() }?.let { Piece(it, p.t) }
+            }
+            return trimPieces(out)
+        }
+
+        /** [pieces] as the trimmed and single-spaced text leaves them; null when none is left. */
+        private fun trimPieces(pieces: List<Piece>): List<Piece>? {
+            val out = ArrayList<Piece>(pieces.size)
+            for (p in pieces) {
+                val t = if (out.isEmpty()) p.text.trimStart() else p.text
+                // a piece of the model's "▁"-spaces only, where the text already has one or at the start: dropped
+                if (t.isBlank() && (out.isEmpty() || out.last().text.endsWith(" "))) continue
+                out += Piece(if (t.isBlank()) " " else t, p.t)
+            }
+            if (out.isNotEmpty()) out[out.size - 1] = Piece(out[out.size - 1].text.trimEnd(), out.last().t)
+            return out.filter { it.text.isNotEmpty() }.ifEmpty { null }
         }
     }
 }
@@ -426,15 +566,29 @@ class Pipeline(
         val fixed = if (r.pieces == null || kept == null) null
             else repairLoss(r.pieces, kept, audioSec, setup.dedupeJoin)
         val text = fixed?.let { textOf(it) } ?: whole
+        // The chosen language gets none of the other's script from this model, which has no language setting and answers
+        // a word of the other language for a stretch it misheard: English speech gives "えっ"/"いやLIKE A…", Japanese
+        // gives "スーパーJUST"/"HAHA" (see [Recognition.englishOnly] / [Recognition.japaneseOnly]). Taking it out keeps
+        // the line (and its pieces) to what the model heard in the session's language; a line of nothing else is no
+        // sentence: "" here, which the pipeline already handles as an empty recognition — no draft, no translation, no
+        // context, nothing shown. With 不确定 (auto) nothing is filtered: either language is possible.
+        val rec = Recognition(text, fixed ?: r.pieces)
+        val shown = when (setup.source) {
+            Lang.EN -> Recognition.englishOnly(rec)
+            Lang.JA -> Recognition.japaneseOnly(rec)
+            else -> rec
+        }
+        if (shown == null || shown.text != text) log(mapOf("ev" to "asr_script", "seg" to job.segmentId,
+            "rev" to job.revision, "from" to text, "to" to (shown?.text ?: "")))
         if (fixed != null) log(mapOf("ev" to "asr_keep", "seg" to job.segmentId, "rev" to job.revision, "whole" to whole,
             "kept" to textOf(kept!!), "carried" to (last!!.size == 0), "text" to text))
         // the history holds what was shown, so a second loss keeps the words an earlier repair brought back
         if (job.isFinal) finalSamples[job.segmentId] = job.samples.size
         else {
-            hist += Shown(job.samples.size, text, fixed ?: r.pieces)
+            hist += Shown(job.samples.size, shown?.text ?: "", shown?.pieces)
             if (job.samples.size > (segAudio[job.segmentId]?.size ?: 0)) segAudio[job.segmentId] = job.samples
         }
-        return text
+        return shown?.text ?: ""
     }
 
     /**

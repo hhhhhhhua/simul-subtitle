@@ -104,7 +104,7 @@ Download the latest package for your platform from the [Releases](../../releases
 Some apps (such as DRM-protected video players) block other apps from capturing their audio at the OS level. Desktop builds capture system output directly and do not have this limitation.
 
 **Q: Which spoken languages are supported?**
-**Japanese** and **English**. Selecting the matching source language on the home screen helps tailor the translation prompt.
+**Japanese** and **English**. Selecting the matching source language on the home screen helps tailor the translation prompt, and also removes the stray words of the other language the recognition model sometimes emits (Japanese in an English session, standalone English words in a Japanese one; see [the ASR notes](docs/asr.md)).
 
 **Q: Is my audio ever uploaded to the cloud?**
 **No.** Speech-to-text runs locally on your phone or computer. Only the recognized text transcript is sent to the LLM API endpoint you configured. See [docs/privacy.md](docs/privacy.md) for details.
