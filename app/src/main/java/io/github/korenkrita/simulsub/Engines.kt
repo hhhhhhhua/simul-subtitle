@@ -5,8 +5,10 @@ import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import com.k2fsa.sherpa.onnx.QnnConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
@@ -15,7 +17,7 @@ import com.k2fsa.sherpa.onnx.VadModelConfig
  * The models ship inside the APK (app/src/main/assets, put there by setup.sh), one per spoken language, and sherpa-onnx
  * reads them from the assets directly:
  *   models/asr/ja-en/  encoder.int8.onnx, decoder.onnx, joiner.int8.onnx, tokens.txt  (ReazonSpeech ja-en, 不确定)
- *   models/asr/ja/     encoder.int8.onnx, decoder.int8.onnx, joiner.int8.onnx, tokens.txt  (ReazonSpeech, Japanese)
+ *   models/asr/ja/     model.int8.onnx, tokens.txt  (SenseVoice, Japanese)
  *   models/asr/en/     encoder.int8.onnx, decoder.int8.onnx, tokens.txt  (Whisper base.en)
  *   models/vad/silero_vad.onnx
  */
@@ -29,16 +31,29 @@ private fun asrDir(lang: Lang): String? = when (lang) {
     else -> null
 }
 
+/** how a language's model is loaded: a ReazonSpeech/Whisper, or a SenseVoice CTC */
+private fun isSenseVoice(dir: String) = dir == "$ASR_DIR/ja"
+
 /** ReazonSpeech's one model for both languages; 不确定 uses it, since it hears either. */
 private const val ASR_AUTO = "$ASR_DIR/ja-en"
 
 /**
- * The recognizer of one spoken language. Japanese and 不确定 are ReazonSpeech transducers (the timings of its tokens
- * let the pipeline bring back words a longer recognition dropped); English is Whisper base.en, which hears English far
- * better — its 10 s window is why each piece costs about as much as a three-second one would.
+ * The recognizer of one spoken language. Japanese is SenseVoice (it hears Japanese far better); 不确定 is ReazonSpeech
+ * ja-en, which hears either; English is Whisper base.en, which hears English far better — its 10 s window is why each
+ * piece costs about as much as a three-second one would. All three give token timings, so the pipeline's lost-word
+ * repair works for each.
  */
 private fun recognizer(assets: AssetManager, dir: String, threads: Int, whisper: Boolean): OfflineRecognizer =
-    if (whisper) OfflineRecognizer(assets, OfflineRecognizerConfig(
+    if (isSenseVoice(dir)) OfflineRecognizer(assets, OfflineRecognizerConfig(
+        modelConfig = OfflineModelConfig(
+            // the language is set, so English speech into a Japanese session is not answered in English. ITN off: its
+            // output is dictated Japanese ("気象庁は？ 雪 や …") with a space before every particle — and the lost-word
+            // repair reads the text the model wrote, so a fair one is what it expects
+            senseVoice = OfflineSenseVoiceModelConfig("$dir/model.int8.onnx", "ja", false, QnnConfig()),
+            tokens = "$dir/tokens.txt", numThreads = threads, modelType = "sense_voice",
+        ),
+    ))
+    else if (whisper) OfflineRecognizer(assets, OfflineRecognizerConfig(
         modelConfig = OfflineModelConfig(
             whisper = OfflineWhisperModelConfig(encoder = "$dir/encoder.int8.onnx", decoder = "$dir/decoder.int8.onnx",
                 language = "en", task = "transcribe"),
@@ -57,7 +72,10 @@ private fun recognizer(assets: AssetManager, dir: String, threads: Int, whisper:
             numThreads = threads,
             modelType = "transducer",
         ),
-        decodingMethod = "greedy_search",
+        // a little more accurate than greedy_search for a third more time on a decode that is a few percent of real
+        // time (measured: Japanese CER 14.4% -> 13.7%, 0.04x -> 0.05x of the audio's length)
+        decodingMethod = "modified_beam_search",
+        maxActivePaths = 4,
     ))
 
 /** The models of every spoken language that is installed. */

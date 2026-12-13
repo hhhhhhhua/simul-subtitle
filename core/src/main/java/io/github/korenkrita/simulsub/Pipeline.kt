@@ -168,6 +168,9 @@ class Recognition(val text: String, val pieces: List<Piece>?) {
          * a pause after it that is not there), so it is given a time just before the second one.
          */
         fun of(text: String, tokens: Array<String>, times: FloatArray, pad: Float): Recognition {
+            // SenseVoice writes Unicode text in characters, not bytes: its join is the text with spaces it does not have
+            if (tokens.isNotEmpty() && tokens.none { it.startsWith("▁") } && text.none { it == ' ' })
+                return ofWords(text, tokens, times, pad)
             val bytes = text.toByteArray(Charsets.UTF_8)
             // the character where each byte's code point starts: a byte offset inside a character rounds down to it,
             // so a token with only the start of a character gets none of it
@@ -199,6 +202,24 @@ class Recognition(val text: String, val pieces: List<Piece>?) {
                 startT = if (pos < bytes.size && (bytes[pos].toInt() and 0xC0) == 0x80) times[i] else Float.NaN
             }
             if (pos != bytes.size) return Recognition(text, null)
+            if (pieces.size > 1 && pieces[0].t <= -pad + 0.05f) pieces[0] = Piece(pieces[0].text, pieces[1].t - 0.1f)
+            return Recognition(text, pieces)
+        }
+
+        /**
+         * [tokens] whose join (with no separator) is [text], as SenseVoice writes it: one piece per token, at its time.
+         * A token that does not fit gives no pieces; nor do times that do not follow [pad] (a Whisper's all-zero).
+         */
+        private fun ofWords(text: String, tokens: Array<String>, times: FloatArray, pad: Float): Recognition {
+            if (tokens.size != times.size || times.any { it < pad - 0.05f }) return Recognition(text, null)
+            val pieces = ArrayList<Piece>(tokens.size)
+            var pos = 0
+            for ((i, tok) in tokens.withIndex()) {
+                if (!text.startsWith(tok, pos)) return Recognition(text, null)
+                pieces += Piece(tok, times[i] - pad)
+                pos += tok.length
+            }
+            if (pos != text.length) return Recognition(text, null)
             if (pieces.size > 1 && pieces[0].t <= -pad + 0.05f) pieces[0] = Piece(pieces[0].text, pieces[1].t - 0.1f)
             return Recognition(text, pieces)
         }

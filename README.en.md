@@ -104,7 +104,7 @@ Download the latest package for your platform from the [Releases](../../releases
 Some apps (such as DRM-protected video players) block other apps from capturing their audio at the OS level. Desktop builds capture system output directly and do not have this limitation.
 
 **Q: Which spoken languages are supported?**
-**Japanese** and **English**. Selecting the matching source language on the home screen picks the speech model (ReazonSpeech for Japanese, Whisper for English; "unsure" uses one model that hears both) and also tailors the translation prompt. Stray characters of the other script that a model still writes are filtered out — see [the ASR notes](docs/asr.md). Three models are bundled, so the installer is about 400 MB.
+**Japanese** and **English**. Selecting the matching source language on the home screen picks the speech model (SenseVoice for Japanese, Whisper for English; "unsure" uses one model that hears both) and also tailors the translation prompt. Stray characters of the other script that a model still writes are filtered out — see [the ASR notes](docs/asr.md). Three models are bundled, so the installer is about 540 MB.
 
 **Q: Is my audio ever uploaded to the cloud?**
 **No.** Speech-to-text runs locally on your phone or computer. Only the recognized text transcript is sent to the LLM API endpoint you configured. See [docs/privacy.md](docs/privacy.md) for details.

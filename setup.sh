@@ -13,7 +13,7 @@ GH=https://github.com/k2-fsa/sherpa-onnx/releases/download
 # one model per spoken language, so a session hears only the one the user chose (ReazonSpeech ja-en drifts into the
 # other language on a stretch it misheard, see docs/asr.md)
 ASR_EN=https://huggingface.co/csukuangfj/reazonspeech-k2-v2-ja-en/resolve/12b44671ff48b9aed622551d64e02fea9a2cf870
-ASR_JA=https://huggingface.co/csukuangfj/reazonspeech-k2-v2/resolve/7ebed8f70b8ef67f656aa08e3084e5885202d0e6
+ASR_JA=https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07
 ASR_WHISPER_EN=https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en/resolve/59eea950fc76df2453efb57e6c0fd334548e8ffe
 
 fetch() { [ -s "$2" ] || { echo "↓ $2"; curl -fL --retry 3 -o "$2.part" "$1" && mv "$2.part" "$2"; }; }
@@ -24,10 +24,8 @@ MODELS=(
   "asr/ja-en/decoder.onnx $ASR_EN/decoder-epoch-35-avg-1.onnx 5165084 90b60985672df5023e187e9d25aa2dc93abc4286bfacf71a35a78a6b76d88df5"
   "asr/ja-en/joiner.int8.onnx $ASR_EN/joiner-epoch-35-avg-1.int8.onnx 1033417 c7f4ba40a8ae307a6c30b5c06e2570add04466bcb45bab62699f0ec5d00ed495"
   "asr/ja-en/tokens.txt $ASR_EN/tokens.txt 26631 144f8a4f639373a1bdf7eabb2437482ef64b0cc5db24ad27cce65f293e4faa24"
-  "asr/ja/encoder.int8.onnx $ASR_JA/encoder-epoch-99-avg-1.int8.onnx 154670139 2c7bd08a8a99f9ddd0d9e458456577b1f6279214e51426f114f9eced44c54e1d"
-  "asr/ja/decoder.int8.onnx $ASR_JA/decoder-epoch-99-avg-1.int8.onnx 2959337 8f0bff94d38797b03b762634ed03211a8e303d06cc4603cdd0cf4199d6eb1485"
-  "asr/ja/joiner.int8.onnx $ASR_JA/joiner-epoch-99-avg-1.int8.onnx 2696970 49cc7ea1d3d35a40a27442db5e89996da64bf0e683a903dce76e99e57a12e4de"
-  "asr/ja/tokens.txt $ASR_JA/tokens.txt 45754 2c3ac659818a48a0c04010e0593bbc4d7c8a24a054340b01131499c05fd52def"
+  "asr/ja/model.int8.onnx $ASR_JA/model.int8.onnx 239233841 c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
+  "asr/ja/tokens.txt $ASR_JA/tokens.txt 315894 f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
   "asr/en/encoder.int8.onnx $ASR_WHISPER_EN/base.en-encoder.int8.onnx 29120534 ef6b936f4c9b1d90a3b68634b60c4ed8576b26172b33c2535ec0e933c9edb823"
   "asr/en/decoder.int8.onnx $ASR_WHISPER_EN/base.en-decoder.int8.onnx 130669978 f7162ad6db2dbef16cfaeaa7f945b9d7dd9c1b8d472f6aca82f2273d185e4d41"
   "asr/en/tokens.txt $ASR_WHISPER_EN/base.en-tokens.txt 835554 306cd27f03c1a714eca7108e03d66b7dc042abe8c258b44c199a7ed9838dd930"

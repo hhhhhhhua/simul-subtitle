@@ -20,7 +20,7 @@ fun main() {
             .setTransducer(OfflineTransducerModelConfig.builder().setEncoder("$m/$dir/encoder.int8.onnx")
                 .setDecoder("$m/$dir/${if (dir == "asr/ja-en") "decoder.onnx" else "decoder.int8.onnx"}").setJoiner("$m/$dir/joiner.int8.onnx").build())
             .setTokens("$m/$dir/tokens.txt").setNumThreads(2).setModelType("transducer").build())
-        .setDecodingMethod("greedy_search").build())
+        .setDecodingMethod("modified_beam_search").setMaxActivePaths(4).build())
     // -Dsource= picks the recognizer before the source language is read below
     val preSource = (System.getProperty("source") ?: "ja").let { if (it == "auto") null else Lang.of(it) ?: error("source $it") }
     val whisper = preSource == Lang.EN

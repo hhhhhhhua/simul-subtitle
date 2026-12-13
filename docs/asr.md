@@ -6,22 +6,22 @@
 
 | 选择 | 模型 | 大小 | 来源 |
 |---|---|---|---|
-| 日语 | ReazonSpeech k2 v2（纯日语，sherpa-onnx int8 导出） | 约 159 MB | [csukuangfj/reazonspeech-k2-v2](https://huggingface.co/csukuangfj/reazonspeech-k2-v2) |
+| 日语 | SenseVoice Small（sherpa-onnx int8 导出，指定日语，关闭 ITN） | 约 240 MB | [csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17) |
 | 英语 | Whisper base.en（sherpa-onnx int8 导出） | 约 160 MB | [csukuangfj/sherpa-onnx-whisper-base.en](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en) |
 | 不确定（日语或英语） | ReazonSpeech k2 v2 ja-en（一个模型兼听两种） | 约 77 MB | [csukuangfj/reazonspeech-k2-v2-ja-en](https://huggingface.co/csukuangfj/reazonspeech-k2-v2-ja-en) |
 
-原始模型分别由 [ReazonSpeech](https://github.com/reazon-research/ReazonSpeech) 与 [OpenAI Whisper](https://github.com/openai/whisper) 发布，Apache-2.0 许可。
+原始模型分别由 [ReazonSpeech](https://github.com/reazon-research/ReazonSpeech)、[FunAudioLLM SenseVoice](https://github.com/FunAudioLLM/SenseVoice) 与 [OpenAI Whisper](https://github.com/openai/whisper) 发布，Apache-2.0 / MIT 等开源许可。
 
 ### 关键实现细节
 
-- **体积与打包方式**：三套语音模型连同 **Silero VAD**（0.6 MB）直接随应用打包分发（安装后的 APK 约 400 MB）：
+- **体积与打包方式**：三套语音模型连同 **Silero VAD**（0.6 MB）直接随应用打包分发（安装后的 APK 约 540 MB）：
   - **Android**：存放在 APK 的 `assets/models/asr/{ja,en,ja-en}/` 下，构建时设置 `.onnx` 不压缩，由 `sherpa-onnx` 直接读取，无需首次启动解压。
   - **桌面端（macOS / Windows）**：存放在应用自带资源目录的 `models/asr/` 下。
 - **首尾静音填充**：送入识别前，音频前后各补 **0.3 s 静音**——实测若有效语音从第 0 个采样点直接开始，ReazonSpeech 容易吞掉句首第一个词。
-- **语种选择决定模型**：选日语用纯日语模型，选英语用 Whisper base.en，选「不确定」用 ja-en 兼听两种。换了选择后，从下一句话起用新模型。
+- **语种选择决定模型**：选日语用指定日语、关闭 ITN 的 SenseVoice，选英语用 Whisper base.en，选「不确定」用 ja-en 兼听两种。换了选择后，从下一句话起用新模型。
 - **逐句过滤另一种文字**：即使选了语种专属的模型，也仍会做一次轻量过滤，去掉模型偶尔写出的一两个别的文字的字——英语会话（Whisper 偶尔写出汉字）去掉日文字符，日语会话去掉单独成词的英文（词的左右都是空格的那种）；只由它们组成的整句视为没有识别出内容，不显示、不翻译、不进上下文。字母直接贴着假名或汉字的词（如 `SCありがとう`、`ggです`），以及 `WWW`、`LOL`、`OK`、`GG`、`SC`、`BGM`、`AI`、`VR`、`SE`、`OP`、`ED` 这类常见缩写和笑声会保留。「不确定」不做过滤。影响只在这句话的原文识别上，翻译提示词、Jev 和译文不受影响。
-- **时间戳**：ReazonSpeech 给出每个词的时间，丢失修复（`Pipeline.kt` 中 `repairLoss`）靠它把较长识别里丢掉的词补回来；Whisper 在 sherpa-onnx 里不给可用的时间戳（全是 0），英文会话因此不做这一步。Whisper 的输入窗口固定 10 秒，每个分句都要按 10 秒编码，单句解码约 140–630 ms（ARM 开发机，4 线程），仍在实时以内。
-- **已知局限**：真正的日语语音若被送进英文会话，Whisper 会把日语「听」成相似的英语甚至 `(speaking in foreign language)`；反之纯日语模型听到英语会输出 `はい` 之类的日语词，两者都会被上面的过滤或「没有内容」处理掉一部分，但选对语种仍是最重要的。
+- **时间戳**：SenseVoice 和 ReazonSpeech 都给出每个字/词的时间（SenseVoice 按字符输出，`Recognition.of` 按字符对齐），丢失修复（`Pipeline.kt` 中 `repairLoss`）靠它把较长识别里丢掉的词补回来；Whisper 在 sherpa-onnx 里不给可用的时间戳（全是 0），英文会话因此不做这一步。Whisper 的输入窗口固定 10 秒，每个分句都要按 10 秒编码，单句解码约 140–630 ms（ARM 开发机，4 线程），仍在实时以内。
+- **已知局限**：真正的日语语音若被送进英文会话，Whisper 会把日语「听」成相似的英语甚至 `(speaking in foreign language)`；指定了语种的 SenseVoice 听到英语时通常直接写出英文（大小写被去掉），由日语会话的过滤去掉；选对语种仍是最重要的。SenseVoice 在年轻人口语上仍会出错（`test_ja_1` 22%），但明显好于 ReazonSpeech。
 
 ---
 
@@ -59,18 +59,20 @@
 
 ## 分语种模型的实测对比（2026-12）
 
-基准同上：ReazonSpeech 官方测试音频 `test_ja_1`、`test_ja_2`、`test_en_1`、`test_en_2`、`test_ja_en` 与纯日语模型的 `test_wavs/1–5`，按应用真实的 `Segmenter` 切句（VAD 用逐帧能量近似），错误率按上文的字符/词口径计算。数字用于横向比较，不代表线上绝对准确率。
+基准：ReazonSpeech 官方测试音频 `test_ja_1`、`test_ja_2`、`test_en_1`、`test_en_2`、`test_ja_en`，纯日语模型的 `test_wavs/1–5`，按应用真实的 `Segmenter` 切句（VAD 用逐帧能量近似）。日语用读音 CER（把汉字按假名读音比较，避免同音汉字的假错误），英语用词错误率。数字用于横向比较，不代表线上绝对准确率。
 
 | 会话 | 模型 | 日语 CER | 英语 WER |
 |---|---|---|---|
-| 日语 | ja-en（旧） | 14.4% | — |
-| 日语 | **纯日语（现用）** | **14.4%**（`test_ja_2` 26% → 18%） | — |
-| 英语 | ja-en（旧） | — | 22.1% |
+| 日语 | ja-en（第一版） | 10.5% | — |
+| 日语 | 纯日语 ReazonSpeech（第二版） | 10.5% | — |
+| 日语 | **SenseVoice（现用）** | **4.7%–5.0%** | — |
+| 英语 | ja-en（第一版） | — | 22.1% |
 | 英语 | **Whisper base.en（现用）** | — | **19.1%**（`test_en_1` 19% → 3.8%） |
 
-- 日语两套模型在合计口径上相同，但分句互有胜负（纯日语 `test_ja_2` 18% 对 26%，`test_ja_1` 22% 对 16%）；年轻口语在两套模型上都不稳定，而英文语音进来时纯日语模型只会输出「はい」之类的日语词，不会再写出整句英文——这是换用它的主要原因。
-- 解码器从 greedy 换成 modified_beam_search（paths=4）在两组测试音频上合计 34.9% → 31.7%，解码耗时 +30%（本来就只有实时的 3%，不拖慢字幕）；目前仍是 greedy，可作后续优化。
+- 新闻朗读（`test_wavs/1–5`）上 SenseVoice 的读音 CER 只有 1.6%，ReazonSpeech 约 10%；口语素材（`test_ja_1`）仍是它最弱的一档（22%）。
 - Whisper 没有逐词时间戳，英文会话不参与丢失修复；它还会把背景噪声写成 `(cricket)`、把日语写成 `(speaking in foreign language)` 这类括号里的说明，这些目前会作为原文显示出来。
+- 分句参数（首尾静音填充、前导静音、强制切分、结束静音）在 Whisper 上实测差异在 1.5 个百分点以内，维持原设定。
+- 纯日语 ReazonSpeech 的贪婪解码换成 modified_beam_search（paths=4）合计 14.4% → 13.7%，现在三套模型统一用 modified_beam_search（SenseVoice 的解码由模型自身的 CTC 解码器决定）。
 
 ## 与纯日语模型的实测对比（2026-10，旧结论）
 
