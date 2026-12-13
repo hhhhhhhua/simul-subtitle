@@ -4,19 +4,46 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import java.io.File
 
-/** The speech models under [modelsDir], same layout as in the phone's APK assets. */
-class SherpaAsr(root: File, threads: Int) : Asr {
-    private val rec = OfflineRecognizer(OfflineRecognizerConfig.builder().setOfflineModelConfig(OfflineModelConfig.builder()
-        .setTransducer(OfflineTransducerModelConfig.builder().setEncoder(File(root, "asr/encoder.int8.onnx").path)
-            .setDecoder(File(root, "asr/decoder.onnx").path).setJoiner(File(root, "asr/joiner.int8.onnx").path).build())
-        .setTokens(File(root, "asr/tokens.txt").path).setNumThreads(threads).setModelType("transducer").build())
-        .setDecodingMethod("greedy_search").build())
+/**
+ * The speech models under [root], the same layout as in the phone's APK assets: one recognizer per spoken language
+ * (asr/ja-en, asr/ja, asr/en), and vad/.
+ */
+class SherpaModels(root: File, threads: Int) {
+    private val asr = mapOf(
+        Lang.JA to SherpaAsr(recognizer(root, "asr/ja", threads, whisper = false), timed = true),
+        Lang.EN to SherpaAsr(recognizer(root, "asr/en", threads, whisper = true), timed = false),
+        // 不确定: ReazonSpeech's ja-en hears either language
+        null to SherpaAsr(recognizer(root, "asr/ja-en", threads, whisper = false), timed = true),
+    )
+    fun asr(lang: Lang?): Asr? = asr[lang]
+    fun release() = asr.values.forEach { it.release() }
+}
 
+/**
+ * ReazonSpeech is a transducer (its token times let the pipeline bring back words a longer recognition dropped);
+ * Whisper base.en hears English far better but has no usable timings here.
+ */
+private fun recognizer(root: File, dir: String, threads: Int, whisper: Boolean): OfflineRecognizer {
+    val path = { name: String -> File(root, "$dir/$name").path }
+    return if (whisper) OfflineRecognizer(OfflineRecognizerConfig.builder().setOfflineModelConfig(OfflineModelConfig.builder()
+        .setWhisper(OfflineWhisperModelConfig.builder().setEncoder(path("encoder.int8.onnx")).setDecoder(path("decoder.int8.onnx"))
+            .setLanguage("en").setTask("transcribe").build())
+        .setTokens(path("tokens.txt")).setNumThreads(threads).setModelType("whisper").build()).build())
+    else OfflineRecognizer(OfflineRecognizerConfig.builder().setOfflineModelConfig(OfflineModelConfig.builder()
+        .setTransducer(OfflineTransducerModelConfig.builder().setEncoder(path("encoder.int8.onnx"))
+            .setDecoder(path(if (dir == "asr/ja-en") "decoder.onnx" else "decoder.int8.onnx")).setJoiner(path("joiner.int8.onnx")).build())
+        .setTokens(path("tokens.txt")).setNumThreads(threads).setModelType("transducer").build())
+        .setDecodingMethod("greedy_search").build())
+}
+
+/** [timed]: the model gives each token's time ([Recognition.of] reads them; Whisper's come all zero). */
+class SherpaAsr(private val rec: OfflineRecognizer, private val timed: Boolean) : Asr {
     override fun recognize(samples: FloatArray): String = recognizeTimed(samples).text
 
     override fun recognizeTimed(samples: FloatArray): Recognition {
@@ -25,7 +52,7 @@ class SherpaAsr(root: File, threads: Int) : Asr {
             s.acceptWaveform(Recognition.padded(samples), 16_000)
             rec.decode(s)
             val r = rec.getResult(s)
-            return Recognition.of(r.text, r.tokens, r.timestamps, Recognition.PAD_S)
+            return if (timed) Recognition.of(r.text, r.tokens, r.timestamps, Recognition.PAD_S) else Recognition(r.text, null)
         } finally { s.release() }
     }
 

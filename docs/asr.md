@@ -2,22 +2,26 @@
 
 ## 当前内置模型
 
-同传字幕内置 **ReazonSpeech k2 v2 ja-en** 离线模型，采用 `sherpa-onnx` 的 int8 量化导出版（[csukuangfj/reazonspeech-k2-v2-ja-en](https://huggingface.co/csukuangfj/reazonspeech-k2-v2-ja-en)，原始模型由 [ReazonSpeech](https://github.com/reazon-research/ReazonSpeech) 发布），由单个模型同时覆盖**日语**和**英语**识别。
+同传字幕内置**每种语言一个**离线识别模型，由首页选择的「视频里说的是」决定用哪一个：一个只听那一种语言的模型，另一种语言就不会从它那里冒出来。
+
+| 选择 | 模型 | 大小 | 来源 |
+|---|---|---|---|
+| 日语 | ReazonSpeech k2 v2（纯日语，sherpa-onnx int8 导出） | 约 159 MB | [csukuangfj/reazonspeech-k2-v2](https://huggingface.co/csukuangfj/reazonspeech-k2-v2) |
+| 英语 | Whisper base.en（sherpa-onnx int8 导出） | 约 160 MB | [csukuangfj/sherpa-onnx-whisper-base.en](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en) |
+| 不确定（日语或英语） | ReazonSpeech k2 v2 ja-en（一个模型兼听两种） | 约 77 MB | [csukuangfj/reazonspeech-k2-v2-ja-en](https://huggingface.co/csukuangfj/reazonspeech-k2-v2-ja-en) |
+
+原始模型分别由 [ReazonSpeech](https://github.com/reazon-research/ReazonSpeech) 与 [OpenAI Whisper](https://github.com/openai/whisper) 发布，Apache-2.0 许可。
 
 ### 关键实现细节
 
-- **体积与打包方式**：模型总计约 **77 MB**（`encoder` 70.9 MB + `decoder` 5.2 MB + `joiner` 1.0 MB + `tokens`），连同 **Silero VAD**（0.6 MB）直接随应用打包分发：
-  - **Android**：存放在 APK 的 `assets/models/` 下，构建时设置 `.onnx` 不压缩，由 `sherpa-onnx` 直接读取，无需首次启动解压。
-  - **桌面端（macOS / Windows）**：存放在应用自带资源目录的 `models/` 下。
-- **首尾静音填充**：送入识别前，音频前后各补 **0.3 s 静音**——实测若有效语音从第 0 个采样点直接开始，该模型容易吞掉句首第一个词。
-- **双语混识与语言选择**：该模型本身没有“指定识别语言”的参数，也不输出语种标签。用户在首页选择的「视频里说的是（日语 / 英语）」不改变底层声学识别；它决定翻译提示词、Jev 判断的语种，以及下面这条「另一种语言」的过滤。
-- **会话不显示模型冒出的另一种语言**：模型偶尔会把听不清的一小段识别成另一种语言的一个词——听英语时冒出 `えっ`、`はい`、`いやINFERENCE…`，听日语时冒出 `スーパー JUST`、`HAHA`、整句英文。选了哪种语言，这一行的原文里就只留下那种语言：
-  - **选了英语**：去掉日文字符（只由它们组成的整句视为没有识别出内容：不显示、不翻译、不进上下文），剩下的英文照常显示。
-  - **选了日语**：去掉单独成词的英文（词的左右都是空格，把它和日文隔开的那种），只由它们组成的整句同样视为没有内容。
-  - **说话人可能真的说了的英文会保留**：字母直接贴着假名或汉字的词（如 `SCありがとう`、`ggです`），以及 `WWW`、`LOL`、`OK`、`GG`、`SC`、`BGM`、`AI`、`VR`、`SE`、`OP`、`ED` 这类常见缩写和笑声。
-  - **选了「不确定（日语或英语）」**：不做任何过滤——两种语言都可能。
-  影响只在这句话的原文识别上，翻译提示词、Jev 和译文不受影响。
-- **已知局限**：在听日语节目时，偶有短片段被模型当作发音相近的英语单词输出。
+- **体积与打包方式**：三套语音模型连同 **Silero VAD**（0.6 MB）直接随应用打包分发（安装后的 APK 约 400 MB）：
+  - **Android**：存放在 APK 的 `assets/models/asr/{ja,en,ja-en}/` 下，构建时设置 `.onnx` 不压缩，由 `sherpa-onnx` 直接读取，无需首次启动解压。
+  - **桌面端（macOS / Windows）**：存放在应用自带资源目录的 `models/asr/` 下。
+- **首尾静音填充**：送入识别前，音频前后各补 **0.3 s 静音**——实测若有效语音从第 0 个采样点直接开始，ReazonSpeech 容易吞掉句首第一个词。
+- **语种选择决定模型**：选日语用纯日语模型，选英语用 Whisper base.en，选「不确定」用 ja-en 兼听两种。换了选择后，从下一句话起用新模型。
+- **逐句过滤另一种文字**：即使选了语种专属的模型，也仍会做一次轻量过滤，去掉模型偶尔写出的一两个别的文字的字——英语会话（Whisper 偶尔写出汉字）去掉日文字符，日语会话去掉单独成词的英文（词的左右都是空格的那种）；只由它们组成的整句视为没有识别出内容，不显示、不翻译、不进上下文。字母直接贴着假名或汉字的词（如 `SCありがとう`、`ggです`），以及 `WWW`、`LOL`、`OK`、`GG`、`SC`、`BGM`、`AI`、`VR`、`SE`、`OP`、`ED` 这类常见缩写和笑声会保留。「不确定」不做过滤。影响只在这句话的原文识别上，翻译提示词、Jev 和译文不受影响。
+- **时间戳**：ReazonSpeech 给出每个词的时间，丢失修复（`Pipeline.kt` 中 `repairLoss`）靠它把较长识别里丢掉的词补回来；Whisper 在 sherpa-onnx 里不给可用的时间戳（全是 0），英文会话因此不做这一步。Whisper 的输入窗口固定 10 秒，每个分句都要按 10 秒编码，单句解码约 140–630 ms（ARM 开发机，4 线程），仍在实时以内。
+- **已知局限**：真正的日语语音若被送进英文会话，Whisper 会把日语「听」成相似的英语甚至 `(speaking in foreign language)`；反之纯日语模型听到英语会输出 `はい` 之类的日语词，两者都会被上面的过滤或「没有内容」处理掉一部分，但选对语种仍是最重要的。
 
 ---
 
@@ -53,7 +57,22 @@
 
 ---
 
-## 与纯日语模型的实测对比
+## 分语种模型的实测对比（2026-12）
+
+基准同上：ReazonSpeech 官方测试音频 `test_ja_1`、`test_ja_2`、`test_en_1`、`test_en_2`、`test_ja_en` 与纯日语模型的 `test_wavs/1–5`，按应用真实的 `Segmenter` 切句（VAD 用逐帧能量近似），错误率按上文的字符/词口径计算。数字用于横向比较，不代表线上绝对准确率。
+
+| 会话 | 模型 | 日语 CER | 英语 WER |
+|---|---|---|---|
+| 日语 | ja-en（旧） | 14.4% | — |
+| 日语 | **纯日语（现用）** | **14.4%**（`test_ja_2` 26% → 18%） | — |
+| 英语 | ja-en（旧） | — | 22.1% |
+| 英语 | **Whisper base.en（现用）** | — | **19.1%**（`test_en_1` 19% → 3.8%） |
+
+- 日语两套模型在合计口径上相同，但分句互有胜负（纯日语 `test_ja_2` 18% 对 26%，`test_ja_1` 22% 对 16%）；年轻口语在两套模型上都不稳定，而英文语音进来时纯日语模型只会输出「はい」之类的日语词，不会再写出整句英文——这是换用它的主要原因。
+- 解码器从 greedy 换成 modified_beam_search（paths=4）在两组测试音频上合计 34.9% → 31.7%，解码耗时 +30%（本来就只有实时的 3%，不拖慢字幕）；目前仍是 greedy，可作后续优化。
+- Whisper 没有逐词时间戳，英文会话不参与丢失修复；它还会把背景噪声写成 `(cricket)`、把日语写成 `(speaking in foreign language)` 这类括号里的说明，这些目前会作为原文显示出来。
+
+## 与纯日语模型的实测对比（2026-10，旧结论）
 
 纯日语模型 [reazonspeech-k2-v2](https://huggingface.co/reazon-research/reazonspeech-k2-v2)（sherpa-onnx 导出版 `sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01`）曾被列为「消除日语被误识为英语」的候选，2026-10 实测后**不切换**：
 

@@ -46,11 +46,12 @@ class CaptionService private constructor(private val sysaudio: File) : SessionHo
     // the models ship inside the app (or come from ./models when run from the repo)
     override fun loadModels(asrThreads: Int): SpeechModels {
         val vad = SileroProb(modelsDir)
-        val asr = runCatching { SherpaAsr(modelsDir, asrThreads) }.getOrElse { vad.release(); throw it }
+        val m = runCatching { SherpaModels(modelsDir, asrThreads) }.getOrElse { vad.release(); throw it }
         return object : SpeechModels {
-            override val asr: Asr = asr
+            override fun asr(lang: Lang) = m.asr(lang)
+            override val langs = listOf(Lang.JA, Lang.EN, null)
             override fun vadProb(frame: FloatArray) = vad.prob(frame)
-            override fun release() { asr.release(); vad.release() }
+            override fun release() { m.release(); vad.release() }
         }
     }
 

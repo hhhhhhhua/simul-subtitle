@@ -211,7 +211,7 @@ class MainActivity : Activity() {
             if (it == targets.size) askTargetName()
             else if (prefs.targetLang != targets[it]) { prefs.targetLang = targets[it]; renderTranslate(); main.post { renderLang() } }
         }).apply { contentDescription = "字幕翻译成" })
-        findViewById<TextView>(R.id.langHint).text = if (running) "视频里说的语言 → 字幕的语言。字幕运行中，改了从下一句开始生效。"
+        findViewById<TextView>(R.id.langHint).text = if (running) "视频里说的语言 → 字幕的语言。字幕运行中，改了从下一句开始生效（换语种会同时换成那一种语言的语音识别模型）。"
             else "视频里说的语言 → 字幕的语言。知道是哪种语言就选上，翻译会更准。"
     }
 

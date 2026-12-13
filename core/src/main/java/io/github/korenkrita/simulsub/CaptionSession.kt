@@ -33,9 +33,16 @@ interface SessionPrefs {
     fun setByokVariant(url: String, model: String, name: String?)
 }
 
-/** The speech models a session runs on, released by its session thread when it ends. */
+/**
+ * The speech models a session runs on, released by its session thread when it ends. Each spoken language has its own
+ * model ([asr] for [lang]): one that hears only that language, so the other one cannot come out of it.
+ */
 interface SpeechModels {
-    val asr: Asr
+    /** The model of [lang]; null = that language's model is not installed (the session stops at its start) */
+    fun asr(lang: Lang): Asr?
+    /** The languages it has a model for (null: 不确定's, a ReazonSpeech model that hears Japanese and English), for
+     *  the message when the session's one is missing */
+    val langs: List<Lang?>
     /** Silero VAD: the probability that [frame] is speech */
     fun vadProb(frame: FloatArray): Float
     fun release()
@@ -85,8 +92,7 @@ interface SessionHost {
     /** how the user ends captions: "点字幕再点 ✕ 结束" / "点 ✕ 结束" */
     val endHint: String
     /** Session thread: loads the models (slow). */
-    fun loadModels(asrThreads: Int): SpeechModels
-    /** Session thread: starts the system audio; throws with a message for the user when it cannot. */
+    fun loadModels(asrThreads: Int): SpeechModels    /** Session thread: starts the system audio; throws with a message for the user when it cannot. */
     fun openAudio(log: SessionLog?): AudioSource
     /** UI thread: what the caption window shows now. */
     fun show(lines: List<CaptionLine>, diag: String?, mtLight: ServiceStatus.Light, jevLight: ServiceStatus.Light,
@@ -215,13 +221,20 @@ class CaptionSession(private val host: SessionHost) {
             }
             val t0 = monoMs()
             val m = host.loadModels(ASR_THREADS).also { models = it }
-            val asr = m.asr
+            // the model of the spoken language the user chose; 不确定 takes the Japanese one, which reads English too
+            // (a 不确定 session is rare, and an English-only model would not hear its Japanese at all)
+            val asrLang = s0.source ?: Lang.JA
+            val asr = m.asr(asrLang) ?: run {
+                setStatus("⚠ 没有${asrLang.zh}的语音识别模型（这个安装里有${m.langs.filterNotNull().joinToString("、") { it.zh }}），请重新安装完整的版本")
+                host.logWarn("asr model missing: ${asrLang.code}")
+                return
+            }
             val t1 = monoMs()
             if (stopping) return
             // warm-up so the first real sentence does not pay page-in / first-run costs (nothing is sent anywhere)
             asr.recognize(FloatArray(16_000))
             val t2 = monoMs()
-            host.logInfo("load asr=${t1 - t0}ms warmup=${t2 - t1}ms")
+            host.logInfo("load asr=${t1 - t0}ms warmup=${t2 - t1}ms lang=${asrLang.code}")
             if (stopping) return
             setStatus("准备好了，开始播放就会出字幕")
 

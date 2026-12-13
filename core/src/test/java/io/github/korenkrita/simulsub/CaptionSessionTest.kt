@@ -151,7 +151,7 @@ class CaptionSessionTest {
         override val deviceWord = "电脑"
         override val endHint = "点 ✕ 结束"
         override fun loadModels(asrThreads: Int) = object : SpeechModels {
-            override val asr = object : Asr {
+            override fun asr(lang: Lang) = object : Asr {
                 override fun recognize(samples: FloatArray): String {
                     // the warm-up is silence; real speech carries the tone
                     if (samples.none { it != 0f }) return ""
@@ -160,6 +160,7 @@ class CaptionSessionTest {
                     return "テスト"
                 }
             }
+            override val langs = listOf(Lang.JA, Lang.EN, null)
             override fun vadProb(frame: FloatArray) = if (frame.any { kotlin.math.abs(it) > 0.01f }) 0.95f else 0.02f
             override fun release() = released.countDown()
         }

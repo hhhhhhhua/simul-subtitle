@@ -11,20 +11,31 @@ fun main() {
         .apply { isDaemon = true; start() }
     val m = System.getProperty("models")
     val vad = Vad(VadModelConfig.builder().setSileroVadModelConfig(SileroVadModelConfig.builder().setModel("$m/vad/silero_vad.onnx").setWindowSize(512).build()).setSampleRate(16000).setNumThreads(1).build())
-    val rec = OfflineRecognizer(OfflineRecognizerConfig.builder().setOfflineModelConfig(OfflineModelConfig.builder()
-        .setTransducer(OfflineTransducerModelConfig.builder().setEncoder("$m/asr/encoder.int8.onnx").setDecoder("$m/asr/decoder.onnx").setJoiner("$m/asr/joiner.int8.onnx").build())
-        .setTokens("$m/asr/tokens.txt").setNumThreads(2).setModelType("transducer").build()).setDecodingMethod("greedy_search").build())
+    // the models per spoken language, as the apps load them: -Dsource=en hears Whisper base.en, ja / auto ReazonSpeech
+    fun recog(dir: String, whisper: Boolean) = OfflineRecognizer(OfflineRecognizerConfig.builder()
+        .setOfflineModelConfig(if (whisper) OfflineModelConfig.builder().setWhisper(OfflineWhisperModelConfig.builder()
+            .setEncoder("$m/asr/en/encoder.int8.onnx").setDecoder("$m/asr/en/decoder.int8.onnx").setLanguage("en").setTask("transcribe").build())
+            .setTokens("$m/asr/en/tokens.txt").setNumThreads(2).setModelType("whisper").build()
+        else OfflineModelConfig.builder()
+            .setTransducer(OfflineTransducerModelConfig.builder().setEncoder("$m/$dir/encoder.int8.onnx")
+                .setDecoder("$m/$dir/${if (dir == "asr/ja-en") "decoder.onnx" else "decoder.int8.onnx"}").setJoiner("$m/$dir/joiner.int8.onnx").build())
+            .setTokens("$m/$dir/tokens.txt").setNumThreads(2).setModelType("transducer").build())
+        .setDecodingMethod("greedy_search").build())
+    // -Dsource= picks the recognizer before the source language is read below
+    val preSource = (System.getProperty("source") ?: "ja").let { if (it == "auto") null else Lang.of(it) ?: error("source $it") }
+    val whisper = preSource == Lang.EN
+    val rec = if (whisper) recog("asr/en", true) else recog(if (preSource == Lang.JA) "asr/ja" else "asr/ja-en", false)
     val asr = object : Asr {
         override fun recognize(samples: FloatArray) = recognizeTimed(samples).text
         override fun recognizeTimed(samples: FloatArray): Recognition {
             val s = rec.createStream()
             s.acceptWaveform(Recognition.padded(samples), 16000); rec.decode(s); val r = rec.getResult(s); s.release()
-            return Recognition.of(r.text, r.tokens, r.timestamps, Recognition.PAD_S)
+            return if (whisper) Recognition(r.text, null) else Recognition.of(r.text, r.tokens, r.timestamps, Recognition.PAD_S)
         }
     }
     val scene = Scene.DEFAULTS.first { it.id == (System.getProperty("scene") ?: "VTUBER") }
     // -Dsource=<ja|en|auto> -Dtarget=<code>: languages as in the app (default ja -> zh)
-    val source = (System.getProperty("source") ?: "ja").let { if (it == "auto") null else Lang.of(it) ?: error("source $it") }
+    val source = preSource
     // -Dtarget=ko for a preset, -Dtarget=custom:粤语 for a typed language
     val target = io.github.korenkrita.simulsub.Target.parse(System.getProperty("target") ?: "zh") ?: error("target")
     // translation: an OpenAI-compatible service, as in the app (BYOK_URL, BYOK_MODEL, BYOK_KEY); the switch that
