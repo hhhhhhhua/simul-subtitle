@@ -601,15 +601,20 @@ class Pipeline(
         }
         if (shown == null || shown.text != text) log(mapOf("ev" to "asr_script", "seg" to job.segmentId,
             "rev" to job.revision, "from" to text, "to" to (shown?.text ?: "")))
+        // what the model writes when it hears no speech (see [Hallucinations]) is no line: no draft, no translation,
+        // no context. Keep [shown]'s pieces, which hold their times: a later loss repair reads them.
+        val clean = shown?.let { Hallucinations.clean(it.text, it.pieces) }
+        if (clean != null && clean.text != shown.text) log(mapOf("ev" to "asr_noise", "seg" to job.segmentId,
+            "rev" to job.revision, "from" to shown.text, "to" to clean.text))
         if (fixed != null) log(mapOf("ev" to "asr_keep", "seg" to job.segmentId, "rev" to job.revision, "whole" to whole,
             "kept" to textOf(kept!!), "carried" to (last!!.size == 0), "text" to text))
         // the history holds what was shown, so a second loss keeps the words an earlier repair brought back
         if (job.isFinal) finalSamples[job.segmentId] = job.samples.size
         else {
-            hist += Shown(job.samples.size, shown?.text ?: "", shown?.pieces)
+            hist += Shown(job.samples.size, clean?.text ?: "", clean?.pieces)
             if (job.samples.size > (segAudio[job.segmentId]?.size ?: 0)) segAudio[job.segmentId] = job.samples
         }
-        return shown?.text ?: ""
+        return clean?.text ?: ""
     }
 
     /**

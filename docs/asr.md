@@ -7,6 +7,7 @@
 | 选择 | 模型 | 大小 | 来源 |
 |---|---|---|---|
 | 日语 | **SenseVoice Small**（内置；sherpa-onnx int8 导出，指定日语，关闭 ITN） | 约 240 MB | [csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17) |
+| 日语 | **Qwen3-ASR 0.6B**（按需下载） | 约 941 MB | [Qwen/Qwen3-ASR-0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B)，sherpa-onnx int8 导出：[csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25](https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25) |
 | 日语 | ReazonSpeech 纯日语（按需下载） | 约 160 MB | [csukuangfj/reazonspeech-k2-v2](https://huggingface.co/csukuangfj/reazonspeech-k2-v2) |
 | 英语 | **Whisper base.en**（内置；sherpa-onnx int8 导出） | 约 160 MB | [csukuangfj/sherpa-onnx-whisper-base.en](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en) |
 | 英语 | Whisper small（按需下载） | 约 375 MB | [csukuangfj/sherpa-onnx-whisper-small](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small) |
@@ -19,6 +20,11 @@
 
 ### 关键实现细节
 
+- **Qwen3-ASR（可选的日语模型，按需下载 941 MB）**：一个语音编码器接 LLM 解码器，输出带标点和汉字的自然日语；输出没有可用的逐字时间戳，说话时的草稿也跑不动（每句要解码 1 秒以上），所以它**只用来说完的整句**（`AsrModels.Model.finalOnly`）：
+  - 选中它时识别只做定稿，草稿不识别（等同「说完再出」，设置页和字幕工具栏会说明）；分段改为单句最长 5 秒、已说 3 秒后遇停顿即切，并给识别 6 个线程，让一句的解码停在 1.5 秒左右。
+  - 加载后先解码一次 5 秒的静音：941 MB 的模型第一次解码要额外读盘，放在这里付掉，第一句字幕不受影响。
+  - 实测（Snapdragon 8 Elite，6 线程）：5.1 秒音频解码 1.2 s（首句 2.1 s，含读盘）；同一段 Qwen 官方测试音频的输出与参考转写逐字一致。开发机的 Linux ARM 上 1.5 s 音频 0.68 s、5 s 音频 1.67 s。
+  - 注意：这个模型**首次加载**在这台手机上花了约 7 分钟（装载时大量内存被换出到 swap，此时后台同时有其它任务在跑）；之后的会话应该快得多。体积也意味着下载和加载都比其它模型慢。
 - **体积与打包方式**：三个内置语音模型连同 **Silero VAD**（0.6 MB）直接随应用打包分发（安装后的 APK 约 540 MB），按需下载的模型不在安装包里：
   - **Android**：存放在 APK 的 `assets/models/asr/{ja,en,ja-en}/` 下，构建时设置 `.onnx` 不压缩，由 `sherpa-onnx` 直接读取，无需首次启动解压。
   - **桌面端（macOS / Windows）**：存放在应用自带资源目录的 `models/asr/` 下。
@@ -75,7 +81,7 @@
 | 英语 | **Whisper base.en（现用）** | — | **19.1%**（`test_en_1` 19% → 3.8%） |
 
 - 新闻朗读（`test_wavs/1–5`）上 SenseVoice 的读音 CER 只有 1.6%，ReazonSpeech 约 10%；口语素材（`test_ja_1`）仍是它最弱的一档（22%）。
-- Whisper 没有逐词时间戳，英文会话不参与丢失修复；它还会把背景噪声写成 `(cricket)`、把日语写成 `(speaking in foreign language)` 这类括号里的说明，这些目前会作为原文显示出来。
+- Whisper 没有逐词时间戳，英文会话不参与丢失修复；它还会把背景噪声写成 `(cricket)`、把日语写成 `(speaking in foreign language)` 这类括号里的说明，这些现在由噪声行清理整行去掉（见上文「关键实现细节」），但个别不在规则里的英文注记仍可能漏出。
 - 分句参数（首尾静音填充、前导静音、强制切分、结束静音）在 Whisper 上实测差异在 1.5 个百分点以内，维持原设定。
 - 纯日语 ReazonSpeech 的贪婪解码换成 modified_beam_search（paths=4）合计 14.4% → 13.7%，现在三套模型统一用 modified_beam_search（SenseVoice 的解码由模型自身的 CTC 解码器决定）。
 
