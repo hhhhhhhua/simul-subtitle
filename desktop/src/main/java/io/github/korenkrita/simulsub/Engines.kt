@@ -12,44 +12,58 @@ import com.k2fsa.sherpa.onnx.VadModelConfig
 import java.io.File
 
 /**
- * The speech models under [root], the same layout as in the phone's APK assets: one recognizer per spoken language
- * (asr/ja-en, asr/ja, asr/en), and vad/.
+ * The recognizers of [AsrModels] under [root] (the app's resources/models, or ./models from the repo): the models
+ * shipped with it in asr/[id], and downloads in asr/[id] of [filesRoot] (the app's data directory).
  */
-class SherpaModels(root: File, threads: Int) {
-    private val asr = mapOf(
-        Lang.JA to SherpaAsr(recognizer(root, "asr/ja", threads, whisper = false), timed = true),
-        Lang.EN to SherpaAsr(recognizer(root, "asr/en", threads, whisper = true), timed = false),
-        // 不确定: ReazonSpeech's ja-en hears either language
-        null to SherpaAsr(recognizer(root, "asr/ja-en", threads, whisper = false), timed = true),
-    )
-    fun asr(lang: Lang?): Asr? = asr[lang]
-    fun release() = asr.values.forEach { it.release() }
+class SherpaModels(private val root: File, private val threads: Int) {
+    private val loaded = HashMap<String, SherpaAsr>()
+
+    /** The model with [AsrModels] [id]; null when it is not installed. */
+    fun asr(id: String): Asr? {
+        synchronized(loaded) { loaded[id]?.let { return it } }
+        val m = AsrModels.byId(id) ?: return null
+        val dir = if (m.builtIn) AsrModels.modelDir(root, m)
+            else AsrModels.modelDir(filesRoot, m).takeIf { File(it, m.files.first().name).isFile } ?: return null
+        val rec = runCatching {
+            OfflineRecognizer(configOf(m, threads) { name -> File(dir, name).path })
+        }.getOrNull() ?: return null
+        val asr = SherpaAsr(rec, timed = m.kind != AsrModels.Kind.WHISPER)
+        synchronized(loaded) { return loaded.getOrPut(id) { asr } }
+    }
+
+    fun release() = synchronized(loaded) { loaded.values.forEach { it.release() }; loaded.clear() }
+
+    companion object {
+        /** Where downloaded models go: the app's data directory, asr/[id] inside it. */
+        lateinit var filesRoot: File
+
+        /** The sherpa-onnx config of one model: a ReazonSpeech transducer, Whisper, or SenseVoice. */
+        fun configOf(m: AsrModels.Model, threads: Int, dir: (String) -> String): OfflineRecognizerConfig = when (m.kind) {
+            AsrModels.Kind.SENSE_VOICE -> OfflineRecognizerConfig.builder()
+                .setOfflineModelConfig(OfflineModelConfig.builder()
+                    .setSenseVoice(OfflineSenseVoiceModelConfig.builder().setModel(dir("model.int8.onnx"))
+                        .setLanguage(m.language).setInverseTextNormalization(false).build())
+                    .setTokens(dir("tokens.txt")).setNumThreads(threads).setModelType("sense_voice").build())
+                .build()
+            AsrModels.Kind.WHISPER -> OfflineRecognizerConfig.builder()
+                .setOfflineModelConfig(OfflineModelConfig.builder()
+                    .setWhisper(OfflineWhisperModelConfig.builder().setEncoder(dir("encoder.int8.onnx"))
+                        .setDecoder(dir("decoder.int8.onnx")).setLanguage(m.language).setTask("transcribe").build())
+                    .setTokens(dir("tokens.txt")).setNumThreads(threads).setModelType("whisper").build())
+                .build()
+            AsrModels.Kind.TRANSDUCER -> OfflineRecognizerConfig.builder()
+                .setOfflineModelConfig(OfflineModelConfig.builder()
+                    .setTransducer(OfflineTransducerModelConfig.builder().setEncoder(dir("encoder.int8.onnx"))
+                        .setDecoder(dir(m.files.first { it.name.startsWith("decoder") }.name))
+                        .setJoiner(dir("joiner.int8.onnx")).build())
+                    .setTokens(dir("tokens.txt")).setNumThreads(threads).setModelType("transducer").build())
+                .setDecodingMethod(m.decode ?: "greedy_search").setMaxActivePaths(4)
+                .build()
+        }
+    }
 }
 
-/**
- * Japanese is SenseVoice, 不确定 ReazonSpeech ja-en (a transducer); English is Whisper base.en, which hears it far
- * better. ReazonSpeech's and SenseVoice's token times let the pipeline bring back words a longer recognition dropped;
- * Whisper's are all zero, so an English session is without that repair.
- */
-private fun recognizer(root: File, dir: String, threads: Int, whisper: Boolean): OfflineRecognizer {
-    val path = { name: String -> File(root, "$dir/$name").path }
-    return if (dir == "asr/ja") OfflineRecognizer(OfflineRecognizerConfig.builder().setOfflineModelConfig(OfflineModelConfig.builder()
-        .setSenseVoice(OfflineSenseVoiceModelConfig.builder().setModel(path("model.int8.onnx")).setLanguage("ja")
-            .setInverseTextNormalization(false).build())
-        .setTokens(path("tokens.txt")).setNumThreads(threads).setModelType("sense_voice").build()).build())
-    else if (whisper) OfflineRecognizer(OfflineRecognizerConfig.builder().setOfflineModelConfig(OfflineModelConfig.builder()
-        .setWhisper(OfflineWhisperModelConfig.builder().setEncoder(path("encoder.int8.onnx")).setDecoder(path("decoder.int8.onnx"))
-            .setLanguage("en").setTask("transcribe").build())
-        .setTokens(path("tokens.txt")).setNumThreads(threads).setModelType("whisper").build()).build())
-    else OfflineRecognizer(OfflineRecognizerConfig.builder().setOfflineModelConfig(OfflineModelConfig.builder()
-        .setTransducer(OfflineTransducerModelConfig.builder().setEncoder(path("encoder.int8.onnx"))
-            .setDecoder(path(if (dir == "asr/ja-en") "decoder.onnx" else "decoder.int8.onnx")).setJoiner(path("joiner.int8.onnx")).build())
-        .setTokens(path("tokens.txt")).setNumThreads(threads).setModelType("transducer").build())
-        // modified_beam_search: a little more accurate for a third more time, which is a few percent of real time
-        .setDecodingMethod("modified_beam_search").setMaxActivePaths(4).build())
-}
-
-/** [timed]: the model gives each token's time ([Recognition.of] reads them; Whisper's come all zero). */
+/** [timed]: the model gives each token's time ([Recognition.of] reads them; Whisper's come all zero, so it gives none). */
 class SherpaAsr(private val rec: OfflineRecognizer, private val timed: Boolean) : Asr {
     override fun recognize(samples: FloatArray): String = recognizeTimed(samples).text
 

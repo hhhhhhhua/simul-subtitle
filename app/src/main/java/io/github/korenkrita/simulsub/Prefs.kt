@@ -96,6 +96,15 @@ class Prefs(ctx: Context) : SessionPrefs {
     override var sourceLang: Lang?
         get() = sp.getString("sourceLang", "ja").let { if (it == "auto") null else Lang.of(it) ?: Lang.JA }
         set(v) = sp.edit().putString("sourceLang", v?.code ?: "auto").apply()
+    /**
+     * The recognition model picked for the spoken language [lang] (its [AsrModels] id); null = that language's default
+     * (its first built-in model). Read when a session starts.
+     */
+    override fun asrModel(lang: Lang?): String? = sp.getString("asrModel:${lang?.code ?: "auto"}", null)
+    fun setAsrModel(lang: Lang?, id: String?) = sp.edit().apply {
+        if (id == null) remove("asrModel:${lang?.code ?: "auto"}") else putString("asrModel:${lang?.code ?: "auto"}", id)
+    }.apply()
+
     /** a preset language, or one the user typed ("custom:<name>") */
     override var targetLang: Target
         get() = Target.parse(sp.getString("targetLang", null)) ?: Target.ZH

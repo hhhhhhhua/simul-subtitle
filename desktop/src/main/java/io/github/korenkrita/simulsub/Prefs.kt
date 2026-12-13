@@ -74,6 +74,10 @@ class Prefs internal constructor(private val file: File) : SessionPrefs {
     override var sourceLang: Lang?
         get() = (str("sourceLang") ?: "ja").let { if (it == "auto") null else Lang.of(it) ?: Lang.JA }
         set(v) = put("sourceLang" to (v?.code ?: "auto"))
+    /** The recognition model picked for the spoken language [lang] ([AsrModels] id); null = its default. */
+    override fun asrModel(lang: Lang?): String? = str("asrModel:${lang?.code ?: "auto"}")
+    fun setAsrModel(lang: Lang?, id: String?) = put("asrModel:${lang?.code ?: "auto"}" to id)
+
     /** a preset language, or one the user typed ("custom:<name>") */
     override var targetLang: Target get() = Target.parse(str("targetLang")) ?: Target.ZH; set(v) = put("targetLang" to v.stored)
     /** The built-in scenes (as edited) and the user's own, see [Scene.all]. */

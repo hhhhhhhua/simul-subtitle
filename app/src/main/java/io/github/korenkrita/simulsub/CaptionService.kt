@@ -99,12 +99,13 @@ class CaptionService : Service(), SessionHost {
     override val deviceWord = "手机"
     override val endHint = "点字幕再点 ✕ 结束"
 
-    override fun loadModels(asrThreads: Int): SpeechModels {
+    override fun loadModels(asrThreads: Int, asrId: String): SpeechModels {
+        // downloaded models (asr/[id]) live in the app's files, next to the bundled ones in its assets
+        SherpaModels.filesRoot = filesDir
         val vad = SileroProb(assets)
         val m = runCatching { SherpaModels(assets, asrThreads) }.getOrElse { vad.release(); throw it }
         return object : SpeechModels {
-            override fun asr(lang: Lang) = m.asr(lang)
-            override val langs = listOf(Lang.JA, Lang.EN, null)
+            override fun asr(id: String) = m.asr(id)
             override fun vadProb(frame: FloatArray) = vad.prob(frame)
             override fun release() { m.release(); vad.release() }
         }

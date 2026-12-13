@@ -86,6 +86,8 @@ class CaptionSessionTest {
         // tested before: no probe
         override fun byokVariant(url: String, model: String): String? = ByokTranslator.NONE_WORKED
         override fun setByokVariant(url: String, model: String, name: String?) {}
+        @Volatile var asrPicked: String? = null
+        override fun asrModel(lang: Lang?): String? = asrPicked
     }
 
     /**
@@ -150,8 +152,8 @@ class CaptionSessionTest {
         override fun deviceInfo(byokUrl: String?) = mapOf<String, Any?>("device" to "test")
         override val deviceWord = "电脑"
         override val endHint = "点 ✕ 结束"
-        override fun loadModels(asrThreads: Int) = object : SpeechModels {
-            override fun asr(lang: Lang) = object : Asr {
+        override fun loadModels(asrThreads: Int, asrId: String) = object : SpeechModels {
+            override fun asr(id: String) = object : Asr {
                 override fun recognize(samples: FloatArray): String {
                     // the warm-up is silence; real speech carries the tone
                     if (samples.none { it != 0f }) return ""
@@ -160,7 +162,6 @@ class CaptionSessionTest {
                     return "テスト"
                 }
             }
-            override val langs = listOf(Lang.JA, Lang.EN, null)
             override fun vadProb(frame: FloatArray) = if (frame.any { kotlin.math.abs(it) > 0.01f }) 0.95f else 0.02f
             override fun release() = released.countDown()
         }

@@ -68,6 +68,9 @@ private fun sizeText(b: Long) = if (b >= 1e6) "%.1f MB".format(b / 1e6) else "%.
 /** Starts captions from the home screen, the menu bar or the toolbar; null when it cannot, with the reason. */
 private fun startCaptions(): String? {
     if (!prefs.byokReady) return "LLM API 还没填完整：请在设置「翻译」里填好服务地址、模型 ID 和 API Key 并保存。"
+    // the recognition model of the spoken language must be there (the built-in ones are in the app)
+    val asr = AsrModels.picked(prefs.sourceLang, prefs.asrModel(prefs.sourceLang))
+    if (asr != null && !asr.builtIn && !AsrModels.present(dataDir, asr)) return "语音识别模型「${asr.name}」还没下载。"
     if (!sysaudioFile.canExecute()) return "找不到系统声音采集程序（${sysaudioFile.path}）"
     // a 测试连接 still running would probe the same service the session probes on first use (billed twice)
     byokTest.value?.cancel(); byokTest.value = null
@@ -235,7 +238,7 @@ private fun Home(startError: String?, setStartError: (String?) -> Unit, openTran
                 }
             }
         }
-        Hint(if (running) "视频里说的语言 → 字幕的语言。字幕运行中，改了从下一句开始生效（换语种会同时换成那一种语言的语音识别模型）。" else "视频里说的语言 → 字幕的语言。知道是哪种语言就选上：会用它专属的语音识别模型，翻译也更准。")
+        Hint(if (running) "视频里说的语言 → 字幕的语言。字幕运行中，改了从下一句开始生效（换语种会换成那一种语言选定的语音识别模型）。" else "视频里说的语言 → 字幕的语言。知道是哪种语言就选上：会用它专属的语音识别模型，翻译也更准。")
         Spacer(Modifier.height(12.dp))
         when {
             running && ended -> Btn("关掉字幕", modifier = Modifier.fillMaxWidth()) { CaptionService.stop() }

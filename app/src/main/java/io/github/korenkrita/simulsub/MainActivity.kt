@@ -195,7 +195,7 @@ class MainActivity : Activity() {
         fun weighted(v: View) = v.apply { layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
         // a running session takes a new language from the next sentence
         box.addView(weighted(dropdown(sources.map { it?.zh ?: "不确定（日语或英语）" }, sources.indexOf(prefs.sourceLang).coerceAtLeast(0), true, wrap = true) {
-            if (prefs.sourceLang != sources[it]) { prefs.sourceLang = sources[it]; renderTranslate() }
+            if (prefs.sourceLang != sources[it]) { prefs.sourceLang = sources[it]; renderTranslate(); renderHomeModels() }
         }).apply { contentDescription = "视频里说的是" })
         box.addView(TextView(this).apply {
             text = "→"; textSize = 16f; setTextColor(getColor(R.color.muted)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -211,8 +211,9 @@ class MainActivity : Activity() {
             if (it == targets.size) askTargetName()
             else if (prefs.targetLang != targets[it]) { prefs.targetLang = targets[it]; renderTranslate(); main.post { renderLang() } }
         }).apply { contentDescription = "字幕翻译成" })
-        findViewById<TextView>(R.id.langHint).text = if (running) "视频里说的语言 → 字幕的语言。字幕运行中，改了从下一句开始生效（换语种会同时换成那一种语言的语音识别模型）。"
+        findViewById<TextView>(R.id.langHint).text = if (running) "视频里说的语言 → 字幕的语言。字幕运行中，改了从下一句开始生效（换语种会换成那一种语言选定的语音识别模型）。"
             else "视频里说的语言 → 字幕的语言。知道是哪种语言就选上，翻译会更准。"
+        renderHomeModels()
     }
 
     /** 其他（自己填）: a language name typed in, saved with 确定; cancel or a blank name keeps the language in use. */
@@ -453,6 +454,7 @@ class MainActivity : Activity() {
         super.onResume()
         loadStyle() // the overlay toolbar may have changed size / opacity / mode meanwhile (no listener while paused)
         renderLang()
+        renderAsrModels()
         syncMode()
         prefs.listen(styleListener)
         renderPermissions()
@@ -1607,11 +1609,141 @@ class MainActivity : Activity() {
     }
     private var screensListener: android.hardware.display.DisplayManager.DisplayListener? = null
 
+    // ---- speech recognition models --------------------------------------------------------------------------
+
+    /** The model a session of [lang] would load now: the picked one, or the language's default. */
+    private fun modelFor(lang: Lang?): AsrModels.Model? = AsrModels.picked(lang, prefs.asrModel(lang))
+
+    /** "识别模型：名字 · 已就绪 / 下载 62% / 174 MB" for the spoken language, under the home screen's languages. */
+    private fun renderHomeModels() {
+        val row = findViewById<LinearLayout>(R.id.homeModelRow)
+        row.removeAllViews()
+        val m = modelFor(prefs.sourceLang) ?: return
+        val state = ModelStore.state(filesDir, m)
+        val status = when (state) {
+            ModelStore.State.INSTALLED -> "已就绪"
+            ModelStore.State.DOWNLOADING -> "下载中 ${((ModelStore.progress(m.id)?.fraction ?: 0f) * 100).toInt()}%"
+            ModelStore.State.FAILED -> "下载失败"
+            ModelStore.State.MISSING -> "还没下载 · ${m.mb} MB"
+        }
+        row.addView(TextView(this).apply {
+            text = "识别模型：${m.name} · $status"; textSize = 13f; setTextColor(getColor(R.color.text2))
+            setPadding((4 * dpx).toInt(), (2 * dpx).toInt(), 0, 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        when (state) {
+            ModelStore.State.MISSING, ModelStore.State.FAILED -> row.addView(pillButton("下载") { downloadModel(m) })
+            ModelStore.State.DOWNLOADING -> row.addView(TextView(this).apply {
+                text = "${((ModelStore.progress(m.id)?.fraction ?: 0f) * 100).toInt()}%"; textSize = 13f; setTextColor(getColor(R.color.text2))
+            })
+            ModelStore.State.INSTALLED -> row.addView(pillButton("更换") {
+                showSettings(true)
+                showTab(TABS.indexOfFirst { it.first == R.id.tabCaption })
+            })
+        }
+        // a download changes what the row says: redraw while it goes
+        if (state == ModelStore.State.DOWNLOADING) main.postDelayed({ if (!isFinishing) renderHomeModels() }, 800)
+    }
+
+    /** Starts the download of [m] (also from the home row); the list redraws as it goes. */
+    private fun downloadModel(m: AsrModels.Model) {
+        if (m.builtIn) return
+        ModelStore.download(this, m) { main.post { if (!isFinishing) { renderAsrModels(); renderHomeModels() } } }
+        renderAsrModels()
+        renderHomeModels()
+    }
+
+    /** 设置 › 字幕 › 语音识别模型: one card per spoken language, its models with their state and 使用. */
+    private fun renderAsrModels() {
+        val root = findViewById<LinearLayout>(R.id.asrModelList)
+        root.removeAllViews()
+        for (lang in Lang.SOURCES) {
+            val models = AsrModels.forLang(lang)
+            root.addView(TextView(this).apply {
+                text = if (lang == null) "不确定（日语或英语）" else "视频里说的是${lang.zh}"
+                textSize = 15f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(getColor(R.color.text))
+                setPadding((14 * dpx).toInt(), (6 * dpx).toInt(), 0, (4 * dpx).toInt())
+            })
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding((14 * dpx).toInt(), (4 * dpx).toInt(), (14 * dpx).toInt(), (10 * dpx).toInt())
+            }
+            val card = com.google.android.material.card.MaterialCardView(this).apply {
+                setCardBackgroundColor(getColor(R.color.card)); radius = 12 * dpx; cardElevation = 0f
+                strokeColor = getColor(R.color.line); strokeWidth = (1 * dpx).toInt().coerceAtLeast(1)
+                addView(box)
+            }
+            root.addView(card, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (8 * dpx).toInt()
+            })
+            models.forEachIndexed { i, m ->
+                if (i > 0) box.addView(divider())
+                box.addView(modelRow(m))
+            }
+        }
+        root.addView(hint("只在选中时下载；下载后校验文件大小和 SHA-256，和官方发布的完全一致才使用。开始字幕时加载选中的模型，换了模型从下次开始字幕起生效。").apply {
+            setPadding((4 * dpx).toInt(), (8 * dpx).toInt(), (4 * dpx).toInt(), 0)
+        })
+    }
+
+    /** One model of the 字幕 page: its name, what it is, its measured accuracy and speed, and 使用 / 下载. */
+    private fun modelRow(m: AsrModels.Model): View {
+        val state = ModelStore.state(filesDir, m)
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = (56 * dpx).toInt()
+        }
+        row.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            addView(TextView(this@MainActivity).apply {
+                text = m.name + if (m.builtIn) "（内置）" else ""
+                textSize = 15f; setTextColor(getColor(R.color.text))
+            })
+            val error = m.errorRate?.let { r -> (if (m.lang == Lang.EN) "词错率 $r" else "字错率 $r") }
+            addView(TextView(this@MainActivity).apply {
+                text = listOfNotNull(m.note, error, m.realTime?.let { "速度 $it" }, "${m.mb} MB").joinToString(" · ")
+                textSize = 13f; setTextColor(getColor(R.color.text2)); setLineSpacing(2 * dpx, 1f)
+                setPadding(0, (2 * dpx).toInt(), (8 * dpx).toInt(), 0)
+            })
+            when {
+                state == ModelStore.State.FAILED -> addView(TextView(this@MainActivity).apply {
+                    text = "⚠ 下载没成功：${ModelStore.error(m.id) ?: ""}"; textSize = 13f; setTextColor(getColor(R.color.err))
+                })
+                // a built-in model the user picked is the one a session would use without picking
+                m.builtIn && state == ModelStore.State.INSTALLED -> addView(TextView(this@MainActivity).apply {
+                    text = "不选就是它"; textSize = 13f; setTextColor(getColor(R.color.text2))
+                })
+            }
+        })
+        when {
+            prefs.asrModel(m.lang) == m.id -> row.addView(TextView(this).apply {
+                text = "使用中"; textSize = 14f; setTextColor(getColor(R.color.brand)); setPadding((10 * dpx).toInt(), 0, (4 * dpx).toInt(), 0)
+            })
+            state == ModelStore.State.INSTALLED -> row.addView(pillButton("使用") {
+                prefs.setAsrModel(m.lang, m.id)
+                renderAsrModels(); renderLang()
+            })
+            state == ModelStore.State.DOWNLOADING -> row.addView(TextView(this).apply {
+                text = "${((ModelStore.progress(m.id)?.fraction ?: 0f) * 100).toInt()}%"
+                textSize = 14f; setTextColor(getColor(R.color.text2)); setPadding((10 * dpx).toInt(), 0, (4 * dpx).toInt(), 0)
+            })
+            else -> row.addView(pillButton(if (state == ModelStore.State.FAILED) "重试" else "下载") { downloadModel(m) })
+        }
+        return row
+    }
+
     // ---- start ---------------------------------------------------------------------------------------------
 
     private fun start() {
         startRefused = false
         if (!prefs.byokReady) return // render() says what is missing
+        // the recognition model of the spoken language: one not downloaded cannot start the session
+        val asr = modelFor(prefs.sourceLang)
+        if (asr != null && ModelStore.state(filesDir, asr) != ModelStore.State.INSTALLED) {
+            status(R.color.warn, "语音识别模型还没准备好", if (asr.builtIn) "这个安装里没有内置的「${asr.name}」，请重新安装完整的版本。"
+                else "「${asr.name}」还没下载好。先下载它，或者换用另一个模型。")
+            return
+        }
         // a connectivity test still running would probe the same service again alongside the session's own probe
         byokTest?.let { it.cancel(); byokTest = null; renderTranslate() }
         if (!hasAudio()) {

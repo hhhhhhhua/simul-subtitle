@@ -44,7 +44,7 @@ export JAVA_HOME=<jdk17> ANDROID_HOME=~/Library/Android/sdk
 
 ## 内置模型来源与校验
 
-语音识别与静音检测模型随应用直接打包分发，不在运行时联网下载。`./setup.sh` 仅从固定官方地址拉取文件，并逐一校验文件字节数与 SHA-256，校验不通过立即报错退出：
+语音识别与静音检测模型随应用直接打包分发，不在构建时联网下载其他模型。`./setup.sh` 仅从固定官方地址拉取文件，并逐一校验文件字节数与 SHA-256，校验不通过立即报错退出：
 
 | 文件路径 | 大小 | 上游来源 | 用途 |
 |---|---|---|---|
@@ -53,6 +53,8 @@ export JAVA_HOME=<jdk17> ANDROID_HOME=~/Library/Android/sdk
 | `asr/ja-en/encoder.int8.onnx` 等 4 个文件 | 约 77 MB | 固定版本的 Hugging Face 仓库 [csukuangfj/reazonspeech-k2-v2-ja-en](https://huggingface.co/csukuangfj/reazonspeech-k2-v2-ja-en) | 「不确定」会话的 ReazonSpeech 日/英模型 |
 | `vad/silero_vad.onnx` | 0.6 MB | `sherpa-onnx` GitHub Release（`asr-models`） | Silero VAD 静音检测 |
 | `asr/LICENSE`、`vad/LICENSE` | — | `apache.org` 的 Apache-2.0 原文、`silero-vad` 固定 commit 的 MIT 许可证 | 随模型一同分发许可证 |
+
+上面三套之外的模型（ReazonSpeech 纯日语、Whisper small、Whisper tiny.en）不打包，由用户在手机的「设置 › 字幕 › 语音识别模型」里按需下载。它们和内置模型一样在 `core/src/main/java/io/github/korenkrita/simulsub/AsrModels.kt` 里固定了每个文件的地址、字节数与 SHA-256，下载后逐个校验，不一致就删除重来；新增模型只需在这个列表里加一项。`AsrModelsTest` 会检查每一项都固定了合法的地址、字节数与哈希。
 
 ### 三端打包位置
 

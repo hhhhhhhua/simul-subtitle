@@ -1,24 +1,29 @@
 # 语音识别（ASR）
 
-## 当前内置模型
+## 可用模型
 
-同传字幕内置**每种语言一个**离线识别模型，由首页选择的「视频里说的是」决定用哪一个：一个只听那一种语言的模型，另一种语言就不会从它那里冒出来。
+每种语言（以及「不确定」）都有一个**内置**的离线识别模型，由首页选择的「视频里说的是」决定默认用哪一个：一个只听那一种语言的模型，另一种语言就不会从它那里冒出来。**设置 › 字幕 › 语音识别模型**里还列出实测过的其他模型，可以自行下载并改用；首页的「识别模型」一行显示当前选的模型和它的下载状态。
 
 | 选择 | 模型 | 大小 | 来源 |
 |---|---|---|---|
-| 日语 | SenseVoice Small（sherpa-onnx int8 导出，指定日语，关闭 ITN） | 约 240 MB | [csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17) |
-| 英语 | Whisper base.en（sherpa-onnx int8 导出） | 约 160 MB | [csukuangfj/sherpa-onnx-whisper-base.en](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en) |
-| 不确定（日语或英语） | ReazonSpeech k2 v2 ja-en（一个模型兼听两种） | 约 77 MB | [csukuangfj/reazonspeech-k2-v2-ja-en](https://huggingface.co/csukuangfj/reazonspeech-k2-v2-ja-en) |
+| 日语 | **SenseVoice Small**（内置；sherpa-onnx int8 导出，指定日语，关闭 ITN） | 约 240 MB | [csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17) |
+| 日语 | ReazonSpeech 纯日语（按需下载） | 约 160 MB | [csukuangfj/reazonspeech-k2-v2](https://huggingface.co/csukuangfj/reazonspeech-k2-v2) |
+| 英语 | **Whisper base.en**（内置；sherpa-onnx int8 导出） | 约 160 MB | [csukuangfj/sherpa-onnx-whisper-base.en](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en) |
+| 英语 | Whisper small（按需下载） | 约 375 MB | [csukuangfj/sherpa-onnx-whisper-small](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-small) |
+| 英语 | Whisper tiny.en（按需下载） | 约 103 MB | [csukuangfj/sherpa-onnx-whisper-tiny.en](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny.en) |
+| 不确定（日语或英语） | **ReazonSpeech k2 v2 ja-en**（内置；一个模型兼听两种） | 约 77 MB | [csukuangfj/reazonspeech-k2-v2-ja-en](https://huggingface.co/csukuangfj/reazonspeech-k2-v2-ja-en) |
 
 原始模型分别由 [ReazonSpeech](https://github.com/reazon-research/ReazonSpeech)、[FunAudioLLM SenseVoice](https://github.com/FunAudioLLM/SenseVoice) 与 [OpenAI Whisper](https://github.com/openai/whisper) 发布，Apache-2.0 / MIT 等开源许可。
 
+**模型切换**（手机端）：不选时就是内置的那个；选按需下载的模型后，App 才开始下载，进度显示在同一行和首页，下完校验文件字节数与 SHA-256，和官方发布的一致才启用，否则该行显示失败原因并可以重试。下载的模型存在应用私有目录 `files/asr/<id>/`（内置的在 APK 的 `assets/models/asr/` 下）。开始字幕时加载选中的模型，换了模型从下一次开始字幕起生效；选中的模型没下载好时首页会拦下开始，并说明原因。模型目录在 `core/.../AsrModels.kt`（每个文件的地址、字节数、SHA-256 都固定），下载与校验在 `app/.../ModelStore.kt`。
+
 ### 关键实现细节
 
-- **体积与打包方式**：三套语音模型连同 **Silero VAD**（0.6 MB）直接随应用打包分发（安装后的 APK 约 540 MB）：
+- **体积与打包方式**：三个内置语音模型连同 **Silero VAD**（0.6 MB）直接随应用打包分发（安装后的 APK 约 540 MB），按需下载的模型不在安装包里：
   - **Android**：存放在 APK 的 `assets/models/asr/{ja,en,ja-en}/` 下，构建时设置 `.onnx` 不压缩，由 `sherpa-onnx` 直接读取，无需首次启动解压。
   - **桌面端（macOS / Windows）**：存放在应用自带资源目录的 `models/asr/` 下。
 - **首尾静音填充**：送入识别前，音频前后各补 **0.3 s 静音**——实测若有效语音从第 0 个采样点直接开始，ReazonSpeech 容易吞掉句首第一个词。
-- **语种选择决定模型**：选日语用指定日语、关闭 ITN 的 SenseVoice，选英语用 Whisper base.en，选「不确定」用 ja-en 兼听两种。换了选择后，从下一句话起用新模型。
+- **语种选择决定模型**：选日语默认用指定日语、关闭 ITN 的 SenseVoice，选英语默认用 Whisper base.en，选「不确定」用 ja-en 兼听两种；在设置里换用别的模型后，从下一次开始字幕起用新模型。
 - **逐句过滤另一种文字**：即使选了语种专属的模型，也仍会做一次轻量过滤，去掉模型偶尔写出的一两个别的文字的字——英语会话（Whisper 偶尔写出汉字）去掉日文字符，日语会话去掉单独成词的英文（词的左右都是空格的那种）；只由它们组成的整句视为没有识别出内容，不显示、不翻译、不进上下文。字母直接贴着假名或汉字的词（如 `SCありがとう`、`ggです`），以及 `WWW`、`LOL`、`OK`、`GG`、`SC`、`BGM`、`AI`、`VR`、`SE`、`OP`、`ED` 这类常见缩写和笑声会保留。「不确定」不做过滤。影响只在这句话的原文识别上，翻译提示词、Jev 和译文不受影响。
 - **时间戳**：SenseVoice 和 ReazonSpeech 都给出每个字/词的时间（SenseVoice 按字符输出，`Recognition.of` 按字符对齐），丢失修复（`Pipeline.kt` 中 `repairLoss`）靠它把较长识别里丢掉的词补回来；Whisper 在 sherpa-onnx 里不给可用的时间戳（全是 0），英文会话因此不做这一步。Whisper 的输入窗口固定 10 秒，每个分句都要按 10 秒编码，单句解码约 140–630 ms（ARM 开发机，4 线程），仍在实时以内。
 - **已知局限**：真正的日语语音若被送进英文会话，Whisper 会把日语「听」成相似的英语甚至 `(speaking in foreign language)`；指定了语种的 SenseVoice 听到英语时通常直接写出英文（大小写被去掉），由日语会话的过滤去掉；选对语种仍是最重要的。SenseVoice 在年轻人口语上仍会出错（`test_ja_1` 22%），但明显好于 ReazonSpeech。

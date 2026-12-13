@@ -12,6 +12,7 @@ import com.k2fsa.sherpa.onnx.QnnConfig
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
+import java.io.File
 
 /**
  * The models ship inside the APK (app/src/main/assets, put there by setup.sh), one per spoken language, and sherpa-onnx
@@ -19,74 +20,78 @@ import com.k2fsa.sherpa.onnx.VadModelConfig
  *   models/asr/ja-en/  encoder.int8.onnx, decoder.onnx, joiner.int8.onnx, tokens.txt  (ReazonSpeech ja-en, 不确定)
  *   models/asr/ja/     model.int8.onnx, tokens.txt  (SenseVoice, Japanese)
  *   models/asr/en/     encoder.int8.onnx, decoder.int8.onnx, tokens.txt  (Whisper base.en)
+ * Other models of [AsrModels] are downloaded into the app's files (asr/[id]) and read from there.
  *   models/vad/silero_vad.onnx
  */
 private const val ASR_DIR = "models/asr"
 private const val VAD = "models/vad/silero_vad.onnx"
 
-/** [lang]'s model directory under models/asr; null for a language that has none. */
-private fun asrDir(lang: Lang): String? = when (lang) {
-    Lang.JA -> "$ASR_DIR/ja"
-    Lang.EN -> "$ASR_DIR/en"
-    else -> null
-}
-
-/** how a language's model is loaded: a ReazonSpeech/Whisper, or a SenseVoice CTC */
-private fun isSenseVoice(dir: String) = dir == "$ASR_DIR/ja"
-
-/** ReazonSpeech's one model for both languages; 不确定 uses it, since it hears either. */
-private const val ASR_AUTO = "$ASR_DIR/ja-en"
-
 /**
- * The recognizer of one spoken language. Japanese is SenseVoice (it hears Japanese far better); 不确定 is ReazonSpeech
- * ja-en, which hears either; English is Whisper base.en, which hears English far better — its 10 s window is why each
- * piece costs about as much as a three-second one would. All three give token timings, so the pipeline's lost-word
- * repair works for each.
+ * The recognizers a session can use: the one picked for its spoken language (a built-in model from the APK's assets,
+ * or one the user downloaded into the app's files), read from [assets] or from disk.
  */
-private fun recognizer(assets: AssetManager, dir: String, threads: Int, whisper: Boolean): OfflineRecognizer =
-    if (isSenseVoice(dir)) OfflineRecognizer(assets, OfflineRecognizerConfig(
-        modelConfig = OfflineModelConfig(
-            // the language is set, so English speech into a Japanese session is not answered in English. ITN off: its
-            // output is dictated Japanese ("気象庁は？ 雪 や …") with a space before every particle — and the lost-word
-            // repair reads the text the model wrote, so a fair one is what it expects
-            senseVoice = OfflineSenseVoiceModelConfig("$dir/model.int8.onnx", "ja", false, QnnConfig()),
-            tokens = "$dir/tokens.txt", numThreads = threads, modelType = "sense_voice",
-        ),
-    ))
-    else if (whisper) OfflineRecognizer(assets, OfflineRecognizerConfig(
-        modelConfig = OfflineModelConfig(
-            whisper = OfflineWhisperModelConfig(encoder = "$dir/encoder.int8.onnx", decoder = "$dir/decoder.int8.onnx",
-                language = "en", task = "transcribe"),
-            tokens = "$dir/tokens.txt", numThreads = threads, modelType = "whisper",
-        ),
-    ))
-    else OfflineRecognizer(assets, OfflineRecognizerConfig(
-        featConfig = FeatureConfig(sampleRate = 16_000, featureDim = 80),
-        modelConfig = OfflineModelConfig(
-            transducer = OfflineTransducerModelConfig(
-                encoder = "$dir/encoder.int8.onnx",
-                decoder = if (dir == ASR_AUTO) "$dir/decoder.onnx" else "$dir/decoder.int8.onnx",
-                joiner = "$dir/joiner.int8.onnx",
-            ),
-            tokens = "$dir/tokens.txt",
-            numThreads = threads,
-            modelType = "transducer",
-        ),
-        // a little more accurate than greedy_search for a third more time on a decode that is a few percent of real
-        // time (measured: Japanese CER 14.4% -> 13.7%, 0.04x -> 0.05x of the audio's length)
-        decodingMethod = "modified_beam_search",
-        maxActivePaths = 4,
-    ))
+class SherpaModels(private val assets: AssetManager, private val threads: Int) {
+    /** The loaded models by [AsrModels] id; loaded on first use (the session thread), freed by [release]. */
+    private val loaded = HashMap<String, SherpaAsr>()
 
-/** The models of every spoken language that is installed. */
-class SherpaModels(assets: AssetManager, threads: Int) {
-    private val asr = mapOf(
-        Lang.JA to SherpaAsr(recognizer(assets, asrDir(Lang.JA)!!, threads, whisper = false), timed = true),
-        Lang.EN to SherpaAsr(recognizer(assets, asrDir(Lang.EN)!!, threads, whisper = true), timed = false),
-        null to SherpaAsr(recognizer(assets, ASR_AUTO, threads, whisper = false), timed = true),
-    )
-    fun asr(lang: Lang?): Asr? = asr[lang]
-    fun release() = asr.values.forEach { it.release() }
+    fun asr(id: String): Asr? {
+        synchronized(loaded) { loaded[id]?.let { return it } }
+        val m = AsrModels.byId(id) ?: return null
+        // a download that is not there (or incomplete) must not reach sherpa-onnx, which would abort on the missing file
+        if (!m.builtIn && !AsrModels.present(filesRoot, m)) return null
+        val rec = runCatching { recognizer(m) }.getOrNull() ?: return null
+        val asr = SherpaAsr(rec, timed = m.kind != AsrModels.Kind.WHISPER)
+        synchronized(loaded) { return loaded.getOrPut(id) { asr } }
+    }
+
+    /** sherpa-onnx reads a built-in model from the APK's assets (by path), a downloaded one from its files on disk. */
+    private fun recognizer(m: AsrModels.Model): OfflineRecognizer {
+        val dir = AsrModels.modelDir(filesRoot, m).path
+        val config = configOf(m, threads) { name -> "$dir/$name" }
+        return if (m.builtIn) OfflineRecognizer(assets, config) else OfflineRecognizer(null, config)
+    }
+
+    fun release() = synchronized(loaded) { loaded.values.forEach { it.release() }; loaded.clear() }
+
+    companion object {
+        /** Where downloaded models go: the app's files directory, asr/[id] inside it. */
+        lateinit var filesRoot: File
+
+        /** The sherpa-onnx config of one model: a ReazonSpeech transducer, Whisper, or SenseVoice. */
+        fun configOf(m: AsrModels.Model, threads: Int, dir: (String) -> String): OfflineRecognizerConfig = when (m.kind) {
+            AsrModels.Kind.SENSE_VOICE -> OfflineRecognizerConfig(
+                modelConfig = OfflineModelConfig(
+                    // the language is set, so English speech into a Japanese session is not answered in English. ITN
+                    // off: its output is dictated Japanese with a space before every particle, and the lost-word repair
+                    // reads the text the model wrote, so the text as written is what it expects
+                    senseVoice = OfflineSenseVoiceModelConfig(dir("model.int8.onnx"), m.language, false, QnnConfig()),
+                    tokens = dir("tokens.txt"), numThreads = threads, modelType = "sense_voice",
+                ),
+            )
+            AsrModels.Kind.WHISPER -> OfflineRecognizerConfig(
+                modelConfig = OfflineModelConfig(
+                    whisper = OfflineWhisperModelConfig(encoder = dir("encoder.int8.onnx"), decoder = dir("decoder.int8.onnx"),
+                        language = m.language, task = "transcribe"),
+                    tokens = dir("tokens.txt"), numThreads = threads, modelType = "whisper",
+                ),
+            )
+            AsrModels.Kind.TRANSDUCER -> OfflineRecognizerConfig(
+                featConfig = FeatureConfig(sampleRate = 16_000, featureDim = 80),
+                modelConfig = OfflineModelConfig(
+                    transducer = OfflineTransducerModelConfig(
+                        encoder = dir("encoder.int8.onnx"),
+                        decoder = dir(m.files.first { it.name.startsWith("decoder") }.name),
+                        joiner = dir("joiner.int8.onnx"),
+                    ),
+                    tokens = dir("tokens.txt"), numThreads = threads, modelType = "transducer",
+                ),
+                // a little more accurate than greedy_search for a third more time, on a decode that is a few percent
+                // of real time (measured: Japanese CER 14.4% -> 13.7%)
+                decodingMethod = m.decode ?: "greedy_search",
+                maxActivePaths = 4,
+            )
+        }
+    }
 }
 
 /**

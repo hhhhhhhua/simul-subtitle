@@ -1,0 +1,158 @@
+package io.github.korenkrita.simulsub
+
+import java.io.File
+
+/**
+ * The speech recognition models a user can pick from, per spoken language: the three that ship inside the app, and
+ * the others tried here (or wanted) that are downloaded on the phone when picked. Every file's size and SHA-256 is
+ * pinned, so a download is either the official model or refused.
+ *
+ * The catalogue is data only (no platform code): the app and the desktop read it, and [asrSpec] turns an entry into
+ * what [Recognition.of] and the pipeline expect.
+ */
+object AsrModels {
+    /** How a model's files are fed to sherpa-onnx. */
+    enum class Kind(val label: String) {
+        /** ReazonSpeech zipformer: a transducer with byte-level BPE Japanese tokens and per-token times */
+        TRANSDUCER("ReazonSpeech"),
+        /** Whisper: fixed 10 s windows, no usable token times */
+        WHISPER("Whisper"),
+        /** SenseVoice: one CTC model, one token per character, with its time */
+        SENSE_VOICE("SenseVoice"),
+    }
+
+    /** [url], [size] and [sha256] pin one file of a model. */
+    class FileSpec(val name: String, val url: String, val size: Long, val sha256: String)
+
+    /**
+     * One recognition model. [dir] is where its files live (under the app's models root or its files directory);
+     * [builtIn] = shipped in the app, no download needed. [lang] null: a model for 不确定 (it hears Japanese and
+     * English). [decode] is the transducer's decoding method (null for the other kinds).
+     */
+    class Model(
+        val id: String,
+        val name: String,
+        val note: String,
+        val lang: Lang?,
+        val kind: Kind,
+        val dir: String,
+        val files: List<FileSpec>,
+        val builtIn: Boolean,
+        val decode: String? = null,
+        /** the model's language parameter (Whisper, SenseVoice): "ja", "en", or "" for the language it is built for */
+        val language: String = "",
+        /** the model's report when measured: Japanese = reading CER on the test clips, English = WER */
+        val errorRate: String? = null,
+        /** from the measured decode time: 0.04 = four percent of the audio's length */
+        val realTime: String? = null,
+    ) {
+        val mb: Long get() = files.sumOf { it.size } / 1_000_000
+    }
+
+    private const val HF = "https://huggingface.co/csukuangfj"
+
+    // pinned revisions, so a file's size and hash never change under us
+    private const val REAZON_JA_EN = "$HF/reazonspeech-k2-v2-ja-en/resolve/12b44671ff48b9aed622551d64e02fea9a2cf870"
+    private const val REAZON_JA = "$HF/reazonspeech-k2-v2/resolve/7ebed8f70b8ef67f656aa08e3084e5885202d0e6"
+    private const val SENSE_VOICE = "$HF/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07"
+    private const val WHISPER_BASE_EN = "$HF/sherpa-onnx-whisper-base.en/resolve/59eea950fc76df2453efb57e6c0fd334548e8ffe"
+    private const val WHISPER_SMALL = "$HF/sherpa-onnx-whisper-small/resolve/8f3c18b358db4d1f2fc1eae49d75cd20989e4309"
+    private const val WHISPER_TINY_EN = "$HF/sherpa-onnx-whisper-tiny.en/resolve/d026532c022fa99fd789d6b32446a1df7b6bfc43"
+
+    /** A ReazonSpeech zipformer's four files; [decoderInt8]: its decoder is the int8 quantisation. */
+    private fun reazon(base: String, dir: String, decoderInt8: Boolean, builtIn: Boolean) = Model(
+        id = dir, name = if (decoderInt8) "ReazonSpeech 纯日语" else "ReazonSpeech ja-en（兼听）", lang = if (decoderInt8) Lang.JA else null,
+        note = if (decoderInt8) "只听日语；英文语音进来时只会给出「はい」之类的日语词" else "一个模型同时听日语和英语，听英语时会冒出日语词",
+        kind = Kind.TRANSDUCER, dir = dir, builtIn = builtIn, decode = "modified_beam_search",
+        errorRate = if (decoderInt8) "约 10%" else "10.5%",
+        realTime = "0.03–0.05×",
+        files = listOf(
+            FileSpec("encoder.int8.onnx", "$base/encoder-epoch-${if (decoderInt8) "99" else "35"}-avg-1.int8.onnx",
+                if (decoderInt8) 154670139 else 70876409,
+                if (decoderInt8) "2c7bd08a8a99f9ddd0d9e458456577b1f6279214e51426f114f9eced44c54e1d" else "ead1579e118b821a767242a8eb9272634b0e63ba16f8dfc4d126732406eae268"),
+            FileSpec(if (decoderInt8) "decoder.int8.onnx" else "decoder.onnx",
+                "$base/decoder-epoch-${if (decoderInt8) "99" else "35"}-avg-1${if (decoderInt8) ".int8" else ""}.onnx",
+                if (decoderInt8) 2959337 else 5165084,
+                if (decoderInt8) "8f0bff94d38797b03b762634ed03211a8e303d06cc4603cdd0cf4199d6eb1485" else "90b60985672df5023e187e9d25aa2dc93abc4286bfacf71a35a78a6b76d88df5"),
+            FileSpec("joiner.int8.onnx", "$base/joiner-epoch-${if (decoderInt8) "99" else "35"}-avg-1.int8.onnx",
+                if (decoderInt8) 2696970 else 1033417,
+                if (decoderInt8) "49cc7ea1d3d35a40a27442db5e89996da64bf0e683a903dce76e99e57a12e4de" else "c7f4ba40a8ae307a6c30b5c06e2570add04466bcb45bab62699f0ec5d00ed495"),
+            FileSpec("tokens.txt", "$base/tokens.txt", if (decoderInt8) 45754 else 26631,
+                if (decoderInt8) "2c3ac659818a48a0c04010e0593bbc4d7c8a24a054340b01131499c05fd52def" else "144f8a4f639373a1bdf7eabb2437482ef64b0cc5db24ad27cce65f293e4faa24"),
+        ),
+    )
+
+    /** A Whisper package's encoder, decoder and tokens under [prefix] ("base.en-", "small-"). */
+    private fun whisper(base: String, dir: String, prefix: String, lang: Lang, builtIn: Boolean, errorRate: String?, realTime: String) =
+        Model(
+            id = dir, name = "Whisper $prefix".removeSuffix("-"), lang = lang, note = "Whisper 把停顿较长的音频当 10 秒窗口编码，单句解码稍慢",
+            kind = Kind.WHISPER, dir = dir, builtIn = builtIn, language = lang.code, errorRate = errorRate, realTime = realTime,
+            files = listOf(
+                FileSpec("encoder.int8.onnx", "$base/${prefix}encoder.int8.onnx", if (prefix.startsWith("base")) 29120534 else if (prefix.startsWith("small")) 112442483 else 12937772,
+                    if (prefix.startsWith("base")) "ef6b936f4c9b1d90a3b68634b60c4ed8576b26172b33c2535ec0e933c9edb823"
+                    else if (prefix.startsWith("small")) "4cbe7b22fa9026b843b60a68640c747de05bafb1a11b57edc0e66c232d9f33a9" else "0ce578b827c94a961aacb8fa14b02f096504b337e5c94be37c36238cbe3e8bc6"),
+                FileSpec("decoder.int8.onnx", "$base/${prefix}decoder.int8.onnx", if (prefix.startsWith("base")) 130669978 else if (prefix.startsWith("small")) 262226114 else 89853865,
+                    if (prefix.startsWith("base")) "f7162ad6db2dbef16cfaeaa7f945b9d7dd9c1b8d472f6aca82f2273d185e4d41"
+                    else if (prefix.startsWith("small")) "acad50b5c782696e91b55914cc5ab4f756f1532f76e22aa6fc615f39fb69a8ee" else "06c0e6ff6348d427e51839219d1c886c18cfdf411e629e33f5e1679bff9c1527"),
+                FileSpec("tokens.txt", "$base/${prefix}tokens.txt", if (prefix.startsWith("small")) 816730 else 835554,
+                    if (prefix.startsWith("small")) "b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126" else "306cd27f03c1a714eca7108e03d66b7dc042abe8c258b44c199a7ed9838dd930"),
+            ),
+        )
+
+    /**
+     * Every model the app offers, built-in ones first. The ids of the built-in ones are their directories under the
+     * bundled models/asr (ja, en, ja-en); downloaded ones live under the app's files directory instead.
+     */
+    val ALL: List<Model> = listOf(
+        // -- built in
+        Model(id = "ja", name = "SenseVoice Small", lang = Lang.JA, kind = Kind.SENSE_VOICE, dir = "ja", builtIn = true,
+            language = "ja", note = "日本语识别在自己的测评里最准；听不清的年轻人口语仍会出错",
+            errorRate = "4.7–5.0%", realTime = "0.06×",
+            files = listOf(
+                FileSpec("model.int8.onnx", "$SENSE_VOICE/model.int8.onnx", 239233841, "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"),
+                FileSpec("tokens.txt", "$SENSE_VOICE/tokens.txt", 315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
+            )),
+        whisper(WHISPER_BASE_EN, "en", "base.en-", Lang.EN, builtIn = true, errorRate = "19.1%", realTime = "0.09–0.17×"),
+        reazon(REAZON_JA_EN, "ja-en", decoderInt8 = false, builtIn = true),
+        // -- downloaded when picked
+        reazon(REAZON_JA, "ja-reazon", decoderInt8 = true, builtIn = false),
+        whisper(WHISPER_SMALL, "en-whisper-small", "small-", Lang.EN, builtIn = false, errorRate = "16.2%", realTime = "0.6–1.0×"),
+        whisper(WHISPER_TINY_EN, "en-whisper-tiny", "tiny.en-", Lang.EN, builtIn = false, errorRate = "27.9%", realTime = "0.1–0.2×"),
+    )
+
+    /** The models offered for [lang] (null: 不确定, the ja-en one). */
+    fun forLang(lang: Lang?): List<Model> = ALL.filter { it.lang == lang }
+
+    /** The model of [lang] to use when the user picked none: the first built-in one, else the first. */
+    fun defaultFor(lang: Lang?): Model? = forLang(lang).firstOrNull { it.builtIn } ?: forLang(lang).firstOrNull()
+
+    fun byId(id: String?): Model? = ALL.firstOrNull { it.id == id }
+
+    /** The model with [id] among those for [lang]; null when that is not one of them: the language's default. */
+    fun picked(lang: Lang?, id: String?): Model? = forLang(lang).firstOrNull { it.id == id } ?: defaultFor(lang)
+
+    /** Where a model's files are: the bundled assets (built in) or [filesRoot]/asr/[id] (downloaded). */
+    fun modelDir(filesRoot: File, m: Model): File = if (m.builtIn) File("models/asr/${m.dir}") else File(filesRoot, "asr/${m.dir}")
+
+    /** True when every file of [m] is present at its pinned size (cheap: no hashing; for drawing the model list). */
+    fun present(filesRoot: File, m: Model): Boolean = m.files.all { File(modelDir(filesRoot, m), it.name).let { f -> f.isFile && f.length() == it.size } }
+
+    /** True when every file of [m] is present at its pinned size and hash in [modelDir] (reads every byte). */
+    fun installed(filesRoot: File, m: Model): Boolean = m.files.all { f ->
+        val file = File(modelDir(filesRoot, m), f.name)
+        file.isFile && file.length() == f.size && runCatching { file.sha256() == f.sha256 }.getOrDefault(false)
+    }
+}
+
+private fun File.sha256(): String {
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    inputStream().use { input ->
+        val buf = ByteArray(1 shl 16)
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            md.update(buf, 0, n)
+        }
+    }
+    return md.digest().joinToString("") { "%02x".format(it) }
+}

@@ -44,12 +44,12 @@ class CaptionService private constructor(private val sysaudio: File) : SessionHo
     override val endHint = "点 ✕ 结束"
 
     // the models ship inside the app (or come from ./models when run from the repo)
-    override fun loadModels(asrThreads: Int): SpeechModels {
+    override fun loadModels(asrThreads: Int, asrId: String): SpeechModels {
+        SherpaModels.filesRoot = dataDir
         val vad = SileroProb(modelsDir)
         val m = runCatching { SherpaModels(modelsDir, asrThreads) }.getOrElse { vad.release(); throw it }
         return object : SpeechModels {
-            override fun asr(lang: Lang) = m.asr(lang)
-            override val langs = listOf(Lang.JA, Lang.EN, null)
+            override fun asr(id: String) = m.asr(id)
             override fun vadProb(frame: FloatArray) = vad.prob(frame)
             override fun release() { m.release(); vad.release() }
         }

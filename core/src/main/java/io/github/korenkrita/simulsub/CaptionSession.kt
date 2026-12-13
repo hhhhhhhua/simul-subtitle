@@ -31,18 +31,17 @@ interface SessionPrefs {
     fun byokService(): ByokService?
     fun byokVariant(url: String, model: String): String?
     fun setByokVariant(url: String, model: String, name: String?)
+    /** The recognition model picked for [lang] ([AsrModels] id); null: its default (the first built-in one) */
+    fun asrModel(lang: Lang?): String?
 }
 
 /**
- * The speech models a session runs on, released by its session thread when it ends. Each spoken language has its own
- * model ([asr] for [lang]): one that hears only that language, so the other one cannot come out of it.
+ * The speech models a session runs on, released by its session thread when it ends. Each spoken language has one or
+ * more recognition models ([AsrModels]); the session loads the one picked for the language it hears.
  */
 interface SpeechModels {
-    /** The model of [lang]; null = that language's model is not installed (the session stops at its start) */
-    fun asr(lang: Lang): Asr?
-    /** The languages it has a model for (null: 不确定's, a ReazonSpeech model that hears Japanese and English), for
-     *  the message when the session's one is missing */
-    val langs: List<Lang?>
+    /** The model with [AsrModels] [id]; null = not installed (the session stops at its start) */
+    fun asr(id: String): Asr?
     /** Silero VAD: the probability that [frame] is speech */
     fun vadProb(frame: FloatArray): Float
     fun release()
@@ -91,8 +90,9 @@ interface SessionHost {
     val deviceWord: String
     /** how the user ends captions: "点字幕再点 ✕ 结束" / "点 ✕ 结束" */
     val endHint: String
-    /** Session thread: loads the models (slow). */
-    fun loadModels(asrThreads: Int): SpeechModels    /** Session thread: starts the system audio; throws with a message for the user when it cannot. */
+    /** Session thread: loads the recognition model [asrId] (slow). */
+    fun loadModels(asrThreads: Int, asrId: String): SpeechModels
+    /** Session thread: starts the system audio; throws with a message for the user when it cannot. */
     fun openAudio(log: SessionLog?): AudioSource
     /** UI thread: what the caption window shows now. */
     fun show(lines: List<CaptionLine>, diag: String?, mtLight: ServiceStatus.Light, jevLight: ServiceStatus.Light,
@@ -220,13 +220,14 @@ class CaptionSession(private val host: SessionHost) {
                 setStatus("⚠ LLM API 还没填完整（地址、模型 ID），请到设置「翻译」里填好"); host.logWarn("byok incomplete"); return
             }
             val t0 = monoMs()
-            val m = host.loadModels(ASR_THREADS).also { models = it }
-            // the model of the spoken language the user chose; 不确定 takes the Japanese one, which reads English too
-            // (a 不确定 session is rare, and an English-only model would not hear its Japanese at all)
-            val asrLang = s0.source ?: Lang.JA
-            val asr = m.asr(asrLang) ?: run {
-                setStatus("⚠ 没有${asrLang.zh}的语音识别模型（这个安装里有${m.langs.filterNotNull().joinToString("、") { it.zh }}），请重新安装完整的版本")
-                host.logWarn("asr model missing: ${asrLang.code}")
+            // the model picked for the spoken language; a downloaded one that is not installed stops here with its name
+            val asrModel = AsrModels.picked(s0.source, prefs.asrModel(s0.source))
+            val asrId = asrModel?.id ?: "ja-en"
+            val m = host.loadModels(ASR_THREADS, asrId).also { models = it }
+            val asr = m.asr(asrId) ?: run {
+                setStatus(if (asrModel?.builtIn == true) "⚠ 这个安装里没有内置的语音识别模型「${asrModel.name}」，请重新安装完整的版本"
+                    else "⚠ 语音识别模型「${asrModel?.name ?: asrId}」还没下载好，请到设置「字幕」里下载后再开始")
+                host.logWarn("asr model missing: $asrId")
                 return
             }
             val t1 = monoMs()
@@ -234,7 +235,7 @@ class CaptionSession(private val host: SessionHost) {
             // warm-up so the first real sentence does not pay page-in / first-run costs (nothing is sent anywhere)
             asr.recognize(FloatArray(16_000))
             val t2 = monoMs()
-            host.logInfo("load asr=${t1 - t0}ms warmup=${t2 - t1}ms lang=${asrLang.code}")
+            host.logInfo("load asr=${t1 - t0}ms warmup=${t2 - t1}ms model=$asrId")
             if (stopping) return
             setStatus("准备好了，开始播放就会出字幕")
 
