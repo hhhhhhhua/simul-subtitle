@@ -223,7 +223,10 @@ class CaptionSession(private val host: SessionHost) {
             // the model picked for the spoken language; a downloaded one that is not installed stops here with its name
             val asrModel = AsrModels.picked(s0.source, prefs.asrModel(s0.source))
             val asrId = asrModel?.id ?: "ja-en"
-            val m = host.loadModels(ASR_THREADS, asrId).also { models = it }
+            // a model that takes seconds a sentence gets the rest of the decode threads: its decode is what the
+            // subtitles wait for, the VAD's few milliseconds are
+            val m = host.loadModels(if (asrModel?.finalOnly != null) FINALS_ONLY_ASR_THREADS else ASR_THREADS, asrId)
+                .also { models = it }
             val asr = m.asr(asrId) ?: run {
                 setStatus(if (asrModel?.builtIn == true) "⚠ 这个安装里没有内置的语音识别模型「${asrModel.name}」，请重新安装完整的版本"
                     else "⚠ 语音识别模型「${asrModel?.name ?: asrId}」还没下载好，请到设置「字幕」里下载后再开始")
@@ -234,6 +237,7 @@ class CaptionSession(private val host: SessionHost) {
             if (stopping) return
             // warm-up so the first real sentence does not pay page-in / first-run costs (nothing is sent anywhere)
             asr.recognize(FloatArray(16_000))
+            if (asrModel?.finalOnly != null) asr.recognize(FloatArray(5 * 16_000)) // its 941 MB, read in full once
             val t2 = monoMs()
             host.logInfo("load asr=${t1 - t0}ms warmup=${t2 - t1}ms model=$asrId")
             if (stopping) return
@@ -247,6 +251,7 @@ class CaptionSession(private val host: SessionHost) {
                 .onFailure { host.logWarn("transcript", it); transcriptFailed = true; refresh() }.getOrNull()
             sl?.write(mapOf("ev" to "session_start", "app" to host.appVersion,
                 "jev_requested" to jevEnds, "jev_ends" to jevEnds, "jev_check" to jevCheck, "final_only" to prefs.finalOnly,
+                "asr_model" to asrId, "asr_finals_only" to (asrModel?.finalOnly != null),
                 "mt_engine" to "byok",
                 "load_ms" to (t2 - t0)) + host.deviceInfo(s0.byok?.url) + s0.log())
 
@@ -419,6 +424,8 @@ class CaptionSession(private val host: SessionHost) {
                 setupVersion = first.version,
                 log = { e -> sl?.write(e) },
                 drafts = { !prefs.finalOnly }, // "only finished sentences" saves the draft work, not just hides it
+                // Qwen3-ASR costs seconds a sentence: its drafts would only queue up behind each other (see AsrModels)
+                finalsOnlyRecognition = { asrModel?.finalOnly != null },
                 onService = { jev, c ->
                     main.post {
                         // a slow request to a service replaced since says nothing about the current one
@@ -478,7 +485,7 @@ class CaptionSession(private val host: SessionHost) {
             onSetupChange = { runCatching { exec.execute(rebuild) } } // rejected once the session ends
             exec.execute(rebuild) // a change made since the first snapshot only bumped the version
             try {
-                val lost = capture(pl, m, sl)
+                val lost = capture(pl, m, sl, finalsOnly = asrModel?.finalOnly != null)
                 if (failed && !stopping) keepOverlay = true
                 else if (lost != null && !stopping) {
                     // what was already heard is still translated and shown, with the reason the capture ended
@@ -533,7 +540,7 @@ class CaptionSession(private val host: SessionHost) {
      * overload, or the audio ending by itself. @return why it ended by itself, for the user (null: stopped, overloaded,
      * failed, or no reason to show)
      */
-    private fun capture(pl: Pipeline, models: SpeechModels, log: SessionLog?): String? {
+    private fun capture(pl: Pipeline, models: SpeechModels, log: SessionLog?, finalsOnly: Boolean): String? {
         // opened outside the lock: starting the audio may take a while, and stop must never wait for it
         if (stopping) return null
         val src = host.openAudio(log)
@@ -545,9 +552,16 @@ class CaptionSession(private val host: SessionHost) {
             // with Jev the forced cut asks first and an "unfinished" head may grow to twice this (10 s); without Jev it
             // cuts at the default 7 s. The live log showed long waits were utterances that reached the forced cut.
             // An utterance that starts while Jev is paused (its key is missing) is cut as without Jev.
-            val seg = Segmenter({ pl.submit(it) }, minFinalMs = MIN_FINAL_MS, maxHoldSilenceMs = 1_500,
-                maxUtteranceMs = if (jevActive) JEV_MAX_UTTERANCE_MS else PLAIN_MAX_UTTERANCE_MS,
-                hintWaitMs = if (jevActive) JEV_WAIT_MS else 0, holdHint = pl::holdHint,
+            // A finals-only model (Qwen3-ASR) is slower the longer the sentence: its utterances are cut at 5 s, at the
+            // pause it finds, so one decode stays around 1.5 s (see AsrModels.finalOnly).
+            val seg = Segmenter({ pl.submit(it) }, minFinalMs = if (finalsOnly) FINALS_MIN_FINAL_MS else MIN_FINAL_MS,
+                maxHoldSilenceMs = 1_500,
+                maxUtteranceMs = when {
+                    finalsOnly -> FINALS_MAX_UTTERANCE_MS
+                    jevActive -> JEV_MAX_UTTERANCE_MS
+                    else -> PLAIN_MAX_UTTERANCE_MS
+                },
+                hintWaitMs = if (jevActive && !finalsOnly) JEV_WAIT_MS else 0, holdHint = pl::holdHint,
                 judged = pl::judged, plainMaxUtteranceMs = PLAIN_MAX_UTTERANCE_MS,
                 askSilenceMs = JEV_ASK_SILENCE_MS,
                 earlyCutAfterMs = EARLY_CUT_AFTER_MS, earlyCutSilenceMs = EARLY_CUT_SILENCE_MS)
@@ -773,5 +787,16 @@ class CaptionSession(private val host: SessionHost) {
          * 600 has no effect: those utterances carry 400-600 ms of speech, so they still hit the hold.
          */
         private const val MIN_FINAL_MS = 400
+        /**
+         * A finals-only model (Qwen3-ASR, AsrModels.finalOnly): its decode grows with the sentence — 1.5 s of audio
+         * took 0.7 s and 5 s took 1.7 s on the build machine (4 threads); on a Snapdragon 8 Elite 5.1 s of audio
+         * took 1.2 s after the first (6 threads). The subtitles wait for it, so an utterance is cut at 5 s, and at a
+         * 192 ms pause once it is 3 s long, as without Jev.
+         * The first decode after loading a 941 MB model takes 2.1 s more: the model is read from disk page by page,
+         * and a cold start pays it at the first sentence, so a short silent audio is decoded at the start instead.
+         */
+        private const val FINALS_ONLY_ASR_THREADS = 6
+        private const val FINALS_MAX_UTTERANCE_MS = 5_000
+        private const val FINALS_MIN_FINAL_MS = 150
     }
 }

@@ -1681,7 +1681,7 @@ class MainActivity : Activity() {
                 box.addView(modelRow(m))
             }
         }
-        root.addView(hint("只在选中时下载；下载后校验文件大小和 SHA-256，和官方发布的完全一致才使用。开始字幕时加载选中的模型，换了模型从下次开始字幕起生效。").apply {
+        root.addView(hint("只在选中时下载；下载后校验文件大小和 SHA-256，和官方发布的完全一致才使用。开始字幕时加载选中的模型，换了模型从下次开始字幕起生效。Qwen3-ASR 只用来说完的整句（选它时按「说完再出」识别，每句多等几秒）。").apply {
             setPadding((4 * dpx).toInt(), (8 * dpx).toInt(), (4 * dpx).toInt(), 0)
         })
     }
@@ -1717,7 +1717,9 @@ class MainActivity : Activity() {
         })
         when {
             prefs.asrModel(m.lang) == m.id -> row.addView(TextView(this).apply {
-                text = "使用中"; textSize = 14f; setTextColor(getColor(R.color.brand)); setPadding((10 * dpx).toInt(), 0, (4 * dpx).toInt(), 0)
+                // a model that only recognizes finished sentences hides the draft switch: say so where it is picked
+                text = if (m.finalOnly != null) "使用中（说完再出）" else "使用中"
+                textSize = 14f; setTextColor(getColor(R.color.brand)); setPadding((10 * dpx).toInt(), 0, (4 * dpx).toInt(), 0)
             })
             state == ModelStore.State.INSTALLED -> row.addView(pillButton("使用") {
                 prefs.setAsrModel(m.lang, m.id)

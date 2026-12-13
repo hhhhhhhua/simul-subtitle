@@ -495,8 +495,14 @@ private fun TranslateTab() {
         }
     }
     Group("字幕怎么出现") {
-        Seg(listOf(false to "边听边出", true to "说完再出"), prefs.finalOnly) { prefs.finalOnly = it }
-        Hint("「边听边出」：一边说一边显示，灰色的字还会修改，说完一句后变成正式字幕。「说完再出」：每句话说完才显示，画面更干净，但会晚一点。字幕上的工具栏也能随时切换。")
+        // a finals-only model (Qwen3-ASR) has no drafts to show: the switch then says what the session does instead
+        val picked = AsrModels.picked(prefs.sourceLang, prefs.asrModel(prefs.sourceLang))
+        if (picked?.finalOnly != null) {
+            Hint("现在选的识别模型（${picked.name}）只用来说完的整句：每句话说完才识别、翻译、显示，不能用「边听边出」。")
+        } else {
+            Seg(listOf(false to "边听边出", true to "说完再出"), prefs.finalOnly) { prefs.finalOnly = it }
+            Hint("「边听边出」：一边说一边显示，灰色的字还会修改，说完一句后变成正式字幕。「说完再出」：每句话说完才显示，画面更干净，但会晚一点。字幕上的工具栏也能随时切换。")
+        }
         SwitchRow("去掉重复的字", "一句话分段识别时，接口处偶尔会把同一段话识别两遍。打开后自动去掉多出来的那一遍；如果说话人真的重复说了，也可能被去掉。",
             prefs.dedupeJoin) { prefs.dedupeJoin = it }
     }

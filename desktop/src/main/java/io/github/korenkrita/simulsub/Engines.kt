@@ -1,6 +1,8 @@
 package io.github.korenkrita.simulsub
 
+import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
@@ -23,11 +25,12 @@ class SherpaModels(private val root: File, private val threads: Int) {
         synchronized(loaded) { loaded[id]?.let { return it } }
         val m = AsrModels.byId(id) ?: return null
         val dir = if (m.builtIn) AsrModels.modelDir(root, m)
+            // any one of its files (a Qwen3-ASR model's first one is its frontend, not what its recognizer reads by name)
             else AsrModels.modelDir(filesRoot, m).takeIf { File(it, m.files.first().name).isFile } ?: return null
         val rec = runCatching {
             OfflineRecognizer(configOf(m, threads) { name -> File(dir, name).path })
         }.getOrNull() ?: return null
-        val asr = SherpaAsr(rec, timed = m.kind != AsrModels.Kind.WHISPER)
+        val asr = SherpaAsr(rec, timed = m.kind == AsrModels.Kind.TRANSDUCER || m.kind == AsrModels.Kind.SENSE_VOICE)
         synchronized(loaded) { return loaded.getOrPut(id) { asr } }
     }
 
@@ -37,7 +40,7 @@ class SherpaModels(private val root: File, private val threads: Int) {
         /** Where downloaded models go: the app's data directory, asr/[id] inside it. */
         lateinit var filesRoot: File
 
-        /** The sherpa-onnx config of one model: a ReazonSpeech transducer, Whisper, or SenseVoice. */
+        /** The sherpa-onnx config of one model: a ReazonSpeech transducer, Whisper, SenseVoice, or Qwen3-ASR. */
         fun configOf(m: AsrModels.Model, threads: Int, dir: (String) -> String): OfflineRecognizerConfig = when (m.kind) {
             AsrModels.Kind.SENSE_VOICE -> OfflineRecognizerConfig.builder()
                 .setOfflineModelConfig(OfflineModelConfig.builder()
@@ -58,6 +61,18 @@ class SherpaModels(private val root: File, private val threads: Int) {
                         .setJoiner(dir("joiner.int8.onnx")).build())
                     .setTokens(dir("tokens.txt")).setNumThreads(threads).setModelType("transducer").build())
                 .setDecodingMethod(m.decode ?: "greedy_search").setMaxActivePaths(4)
+                .build()
+            AsrModels.Kind.QWEN3_ASR -> OfflineRecognizerConfig.builder()
+                .setFeatureConfig(FeatureConfig.builder().setSampleRate(16_000).setFeatureDim(128).build())
+                .setOfflineModelConfig(OfflineModelConfig.builder()
+                    .setQwen3Asr(OfflineQwen3AsrModelConfig.builder()
+                        .setConvFrontend(dir("conv_frontend.onnx")).setEncoder(dir("encoder.int8.onnx"))
+                        .setDecoder(dir("decoder.int8.onnx")).setTokenizer(dir("tokenizer"))
+                        // greedy at the lowest temperature: the same line for the same audio, like the other models
+                        .setMaxTotalLen(512).setMaxNewTokens(128).setTemperature(1e-6f).setTopP(0.8f).setSeed(42)
+                        .build())
+                    .setNumThreads(threads).setModelType("qwen3_asr").build())
+                .setDecodingMethod("greedy_search")
                 .build()
         }
     }

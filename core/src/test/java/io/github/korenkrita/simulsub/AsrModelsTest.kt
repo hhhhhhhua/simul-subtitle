@@ -30,15 +30,30 @@ class AsrModelsTest {
                 assertTrue("${m.id}/${f.name}: an https source", f.url.startsWith("https://"))
             }
             // what the engines read the files as
-            assertTrue("${m.id} has a tokens file", m.files.any { it.name == "tokens.txt" })
+            val tokens = m.files.any { it.name == "tokens.txt" }
             when (m.kind) {
-                AsrModels.Kind.SENSE_VOICE -> assertTrue("${m.id} model", m.files.any { it.name == "model.int8.onnx" })
-                AsrModels.Kind.WHISPER -> assertTrue("${m.id} encoder/decoder",
-                    m.files.any { it.name == "encoder.int8.onnx" } && m.files.any { it.name == "decoder.int8.onnx" })
+                AsrModels.Kind.SENSE_VOICE -> {
+                    assertTrue("${m.id} has a tokens file", tokens)
+                    assertTrue("${m.id} model", m.files.any { it.name == "model.int8.onnx" })
+                }
+                AsrModels.Kind.WHISPER -> {
+                    assertTrue("${m.id} has a tokens file", tokens)
+                    assertTrue("${m.id} encoder/decoder",
+                        m.files.any { it.name == "encoder.int8.onnx" } && m.files.any { it.name == "decoder.int8.onnx" })
+                }
                 AsrModels.Kind.TRANSDUCER -> {
+                    assertTrue("${m.id} has a tokens file", tokens)
                     assertTrue("${m.id} transducer", m.files.any { it.name == "encoder.int8.onnx" } &&
                         m.files.any { it.name.startsWith("decoder") } && m.files.any { it.name == "joiner.int8.onnx" })
                     assertTrue("${m.id} decodes by beam", m.decode == "modified_beam_search")
+                }
+                // its own BPE tokenizer directory instead of a tokens file
+                AsrModels.Kind.QWEN3_ASR -> {
+                    assertTrue("${m.id} frontend/encoder/decoder", listOf("conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx")
+                        .all { n -> m.files.any { it.name == n } })
+                    assertTrue("${m.id} tokenizer", listOf("vocab.json", "merges.txt", "tokenizer_config.json")
+                        .all { n -> m.files.any { it.name == "tokenizer/$n" } })
+                    assertTrue("${m.id} is only used for finals", m.finalOnly != null)
                 }
             }
         }

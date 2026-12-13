@@ -1854,4 +1854,59 @@ class PipelineTest {
         assertTrue(mt.calls.toString(), mt.calls.isEmpty())
         assertEquals("", out.first().ja); assertTrue(out.first().zh.isEmpty())
     }
+
+    /**
+     * What the recognizer writes when it hears no speech (see [Hallucinations]) is no line: not shown, not translated.
+     * Both sessions: an English note "(cricket)" is not kana, so [Recognition.englishOnly] leaves it as it is.
+     */
+    @Test
+    fun theModelsNoiseIsNoLineInEitherSession() {
+        for (english in listOf(true, false)) {
+            assertEquals("", shown(Recognition("(cricket)", null), english))
+            assertEquals("", shown(Recognition("ご視聴ありがとうございました", null), english))
+        }
+        // a real line beside a note keeps that line, and is translated
+        assertEquals("それな", shown(Recognition("(cricket) それな", null), english = false))
+        assertEquals("OK", shown(Recognition("(cricket) OK", null), english = true))
+        val mt = FakeMt(1)
+        val out = Collections.synchronizedList(ArrayList<Caption>())
+        val asr = object : Asr {
+            override fun recognize(samples: FloatArray) = "(speaking in foreign language)"
+            override fun recognizeTimed(samples: FloatArray) = Recognition("(speaking in foreign language)", null)
+        }
+        val p = Pipeline(asr, mt, { out.add(it) }, source = Lang.EN)
+        p.start()
+        try {
+            p.submit(job(1, 1, true, 16_000))
+            val t0 = monoMs(); while (out.isEmpty() && monoMs() - t0 < 2000) Thread.sleep(5)
+        } finally { p.stop(); p.awaitStopped() }
+        assertTrue(mt.calls.toString(), mt.calls.isEmpty())
+        assertEquals("", out.first().ja); assertTrue(out.first().zh.isEmpty())
+    }
+
+    /**
+     * A model that costs seconds a sentence (Qwen3-ASR, AsrModels.finalOnly) is only given finished sentences: the
+     * drafts of a segment are not recognized at all, and the final is, once.
+     */
+    @Test
+    fun aFinalsOnlyModelIsNotGivenDrafts() {
+        val recognized = Collections.synchronizedList(ArrayList<Int>())
+        val asr = object : Asr {
+            override fun recognize(samples: FloatArray): String { recognized += samples.size; return "ジャ${samples.size}" }
+        }
+        val mt = FakeMt(1)
+        val out = Collections.synchronizedList(ArrayList<Caption>())
+        val p = Pipeline(asr, mt, { out.add(it) }, finalsOnlyRecognition = { true })
+        p.start()
+        try {
+            p.submit(job(1, 1, false, 8_000))
+            p.submit(job(1, 2, false, 16_000))
+            p.submit(job(1, 3, true, 24_000))
+            val t0 = monoMs(); while (out.isEmpty() && monoMs() - t0 < 2000) Thread.sleep(5)
+            Thread.sleep(50) // a draft between the final and now would still be recognized: none is queued
+        } finally { p.stop(); p.awaitStopped() }
+        assertEquals(listOf(24_000), recognized)
+        assertEquals(1, mt.calls.size)
+        assertEquals("ジャ24000", out.first().ja)
+    }
 }

@@ -3,6 +3,7 @@ package io.github.korenkrita.simulsub
 import android.content.res.AssetManager
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
@@ -40,7 +41,7 @@ class SherpaModels(private val assets: AssetManager, private val threads: Int) {
         // a download that is not there (or incomplete) must not reach sherpa-onnx, which would abort on the missing file
         if (!m.builtIn && !AsrModels.present(filesRoot, m)) return null
         val rec = runCatching { recognizer(m) }.getOrNull() ?: return null
-        val asr = SherpaAsr(rec, timed = m.kind != AsrModels.Kind.WHISPER)
+        val asr = SherpaAsr(rec, timed = m.kind == AsrModels.Kind.TRANSDUCER || m.kind == AsrModels.Kind.SENSE_VOICE)
         synchronized(loaded) { return loaded.getOrPut(id) { asr } }
     }
 
@@ -57,7 +58,7 @@ class SherpaModels(private val assets: AssetManager, private val threads: Int) {
         /** Where downloaded models go: the app's files directory, asr/[id] inside it. */
         lateinit var filesRoot: File
 
-        /** The sherpa-onnx config of one model: a ReazonSpeech transducer, Whisper, or SenseVoice. */
+        /** The sherpa-onnx config of one model: a ReazonSpeech transducer, Whisper, SenseVoice, or Qwen3-ASR. */
         fun configOf(m: AsrModels.Model, threads: Int, dir: (String) -> String): OfflineRecognizerConfig = when (m.kind) {
             AsrModels.Kind.SENSE_VOICE -> OfflineRecognizerConfig(
                 modelConfig = OfflineModelConfig(
@@ -89,6 +90,20 @@ class SherpaModels(private val assets: AssetManager, private val threads: Int) {
                 // of real time (measured: Japanese CER 14.4% -> 13.7%)
                 decodingMethod = m.decode ?: "greedy_search",
                 maxActivePaths = 4,
+            )
+            AsrModels.Kind.QWEN3_ASR -> OfflineRecognizerConfig(
+                // its conv frontend takes a 128-dim feature, not the 80 of the other models
+                featConfig = FeatureConfig(sampleRate = 16_000, featureDim = 128),
+                modelConfig = OfflineModelConfig(
+                    qwen3Asr = OfflineQwen3AsrModelConfig(
+                        convFrontend = dir("conv_frontend.onnx"), encoder = dir("encoder.int8.onnx"),
+                        decoder = dir("decoder.int8.onnx"), tokenizer = dir("tokenizer"),
+                        // greedy at the lowest temperature: the same line for the same audio, like the other models
+                        maxTotalLen = 512, maxNewTokens = 128, temperature = 1e-6f, topP = 0.8f, seed = 42,
+                    ),
+                    numThreads = threads, modelType = "qwen3_asr",
+                ),
+                decodingMethod = "greedy_search",
             )
         }
     }

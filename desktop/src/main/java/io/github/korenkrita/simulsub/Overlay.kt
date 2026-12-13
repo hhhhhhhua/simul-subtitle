@@ -245,7 +245,9 @@ private fun Toolbar(o: OverlayState, prefs: Prefs, onLock: () -> Unit, onStop: (
             btn("+") { prefs.bgAlpha = (prefs.bgAlpha + 0.15f).coerceIn(0f, 1f) }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            btn(if (prefs.finalOnly) "说完再出" else "边听边出") { prefs.finalOnly = !prefs.finalOnly }
+            // a finals-only model (Qwen3-ASR) has no drafts: the switch would change nothing, so it shows that instead
+            val picked = AsrModels.picked(prefs.sourceLang, prefs.asrModel(prefs.sourceLang))
+            if (picked?.finalOnly != null) tag("说完再出") else btn(if (prefs.finalOnly) "说完再出" else "边听边出") { prefs.finalOnly = !prefs.finalOnly }
             sep()
             sw("原文", prefs.showJa) { prefs.showJa = !prefs.showJa }
             sw("用时", prefs.showStats) { prefs.showStats = !prefs.showStats }

@@ -19,6 +19,11 @@ object AsrModels {
         WHISPER("Whisper"),
         /** SenseVoice: one CTC model, one token per character, with its time */
         SENSE_VOICE("SenseVoice"),
+        /**
+         * Qwen3-ASR: a speech encoder feeding an LLM decoder that writes the text (with punctuation and kanji as a
+         * writer would). No usable token times, and a decode costs seconds: [Model.finalOnly].
+         */
+        QWEN3_ASR("Qwen3-ASR"),
     }
 
     /** [url], [size] and [sha256] pin one file of a model. */
@@ -45,6 +50,11 @@ object AsrModels {
         val errorRate: String? = null,
         /** from the measured decode time: 0.04 = four percent of the audio's length */
         val realTime: String? = null,
+        /**
+         * Only a finished sentence is recognized, not the drafts while the speaker talks: one decode of this model
+         * costs seconds, and a draft is recognized again and again. Null = drafts too.
+         */
+        val finalOnly: String? = null,
     ) {
         val mb: Long get() = files.sumOf { it.size } / 1_000_000
     }
@@ -58,6 +68,9 @@ object AsrModels {
     private const val WHISPER_BASE_EN = "$HF/sherpa-onnx-whisper-base.en/resolve/59eea950fc76df2453efb57e6c0fd334548e8ffe"
     private const val WHISPER_SMALL = "$HF/sherpa-onnx-whisper-small/resolve/8f3c18b358db4d1f2fc1eae49d75cd20989e4309"
     private const val WHISPER_TINY_EN = "$HF/sherpa-onnx-whisper-tiny.en/resolve/d026532c022fa99fd789d6b32446a1df7b6bfc43"
+    // Qwen/Qwen3-ASR-0.6B, exported to ONNX and quantized to int8 for sherpa-onnx by csukuangfj2; the revision and
+    // hashes below are that repo's 2026-03-25 export (all seven files as pinned, sizes summed: 941 MB)
+    private const val QWEN3_ASR_JA = "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a"
 
     /** A ReazonSpeech zipformer's four files; [decoderInt8]: its decoder is the int8 quantisation. */
     private fun reazon(base: String, dir: String, decoderInt8: Boolean, builtIn: Boolean) = Model(
@@ -116,6 +129,24 @@ object AsrModels {
         reazon(REAZON_JA_EN, "ja-en", decoderInt8 = false, builtIn = true),
         // -- downloaded when picked
         reazon(REAZON_JA, "ja-reazon", decoderInt8 = true, builtIn = false),
+        Model(id = "ja-qwen", name = "Qwen3-ASR 0.6B", lang = Lang.JA, kind = Kind.QWEN3_ASR, dir = "ja-qwen", builtIn = false,
+            note = "30 种语言的多语模型，日语口语和生词比 SenseVoice 准；只用来说完的整句（不显示边说边出的草稿），每句要解码几秒，开始前要多加载一会儿",
+            errorRate = null, realTime = null,
+            finalOnly = "这个模型只用来说完的整句：先按实际语速把草稿关掉，说完一句才识别、翻译、上屏；开始字幕时多加载几秒。",
+            files = listOf(
+                FileSpec("conv_frontend.onnx", "$QWEN3_ASR_JA/conv_frontend.onnx", 44148281,
+                    "d22dc4423e0940e49884e903d2ea2f7e5567c14fc1aed97e4e26d6b8f208ef9e"),
+                FileSpec("encoder.int8.onnx", "$QWEN3_ASR_JA/encoder.int8.onnx", 182491662,
+                    "60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9"),
+                FileSpec("decoder.int8.onnx", "$QWEN3_ASR_JA/decoder.int8.onnx", 755914231,
+                    "4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771"),
+                FileSpec("tokenizer/merges.txt", "$QWEN3_ASR_JA/tokenizer/merges.txt", 1671853,
+                    "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5"),
+                FileSpec("tokenizer/vocab.json", "$QWEN3_ASR_JA/tokenizer/vocab.json", 2776833,
+                    "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"),
+                FileSpec("tokenizer/tokenizer_config.json", "$QWEN3_ASR_JA/tokenizer/tokenizer_config.json", 12487,
+                    "4942d005604266809309cabc9f4e9cb89ce855d59b14681fdc0e1cc62ea26c4c"),
+            )),
         whisper(WHISPER_SMALL, "en-whisper-small", "small-", Lang.EN, builtIn = false, errorRate = "16.2%", realTime = "0.6–1.0×"),
         whisper(WHISPER_TINY_EN, "en-whisper-tiny", "tiny.en-", Lang.EN, builtIn = false, errorRate = "27.9%", realTime = "0.1–0.2×"),
     )

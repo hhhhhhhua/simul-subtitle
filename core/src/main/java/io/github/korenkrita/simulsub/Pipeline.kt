@@ -363,6 +363,11 @@ class Pipeline(
     private val log: (Map<String, Any?>) -> Unit = {},
     /** Read live: false = "only finished sentences", display drafts are not recognized or translated at all. */
     private val drafts: () -> Boolean = { true },
+    /**
+     * Read live: the recognizer costs seconds a sentence (Qwen3-ASR), so only a finished sentence is recognized, not
+     * its drafts: the pipeline behaves as with [drafts] false while the user's own switch is untouched.
+     */
+    private val finalsOnlyRecognition: () -> Boolean = { false },
     /** After each real request to the translator (jev false) or Jev (true), on a worker thread; must not block. */
     private val onService: (jev: Boolean, call: ServiceCall) -> Unit = { _, _ -> },
 ) {
@@ -958,7 +963,8 @@ class Pipeline(
      * on a slow phone drafts otherwise take the time finals need and the backlog keeps growing.
      */
     // finals that only wait for their Jev check do not hold drafts back (the MT thread is free for them)
-    private fun skipDisplayDraft() = !drafts() || synchronized(lock) { pendingFinals() + inFlightFinals - inCheck > 0 }
+    private fun skipDisplayDraft() = !drafts() || finalsOnlyRecognition() ||
+        synchronized(lock) { pendingFinals() + inFlightFinals - inCheck > 0 }
 
     companion object {
         /** Jev "unfinished" probability from which a pause is held (140-pair test: catches 30/31, waits wrongly 16/109). */
