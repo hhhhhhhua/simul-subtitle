@@ -1,12 +1,10 @@
 package io.github.korenkrita.simulsub
 
-import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.drawable.GradientDrawable
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -37,6 +35,9 @@ class MainActivity : Activity() {
     private lateinit var primary: MaterialButton
     private lateinit var secondary: MaterialButton
     private lateinit var permList: LinearLayout
+    /** How the sound of the chosen app is captured now: "Shizuku / Sui" or "root"; null = not ready. */
+    @Volatile private var privMode: PrivCaptureClient.Mode = PrivCaptureClient.Mode.NONE
+    @Volatile private var privChecked = false
 
     /** Re-reads the style prefs into the sliders and preview; set up in [setupStyle]. */
     private var loadStyle: () -> Unit = {}
@@ -89,6 +90,8 @@ class MainActivity : Activity() {
         setupStyle()
         renderTranslate()
         renderDisplays()
+        PrivCaptureClient.onPermissionResult = { main.post { refreshPriv() } }
+        refreshPriv()
         findViewById<LinearLayout>(R.id.themeBox).apply {
             addView(hint("这个页面用白天还是夜间颜色。不影响悬浮字幕，字幕颜色在「字幕」里选。").apply { setPadding(0, 0, 0, (10 * dpx).toInt()) })
             // recreate re-reads resources with the new mode; the overlay lives in the service and is untouched
@@ -480,6 +483,8 @@ class MainActivity : Activity() {
         byokTest?.cancel(); byokTest = null
         screensListener?.let { getSystemService(android.hardware.display.DisplayManager::class.java)?.unregisterDisplayListener(it) }
         screensListener = null
+        PrivCaptureClient.onPermissionResult = null
+        if (isFinishing) PrivCaptureClient.unbind()
         super.onDestroy()
     }
 
@@ -520,8 +525,9 @@ class MainActivity : Activity() {
             primary.setTextColor(getColor(R.color.text)); primary.iconTint = ColorStateList.valueOf(getColor(R.color.err))
             primary.setOnClickListener { CaptionService.stop(this); main.postDelayed({ render() }, 300) }
         } else {
-            val missingPerm = !hasAudio() || !Settings.canDrawOverlays(this)
-            val hint = if (missingPerm) "点下面的按钮，按提示允许下方两项，就能开始。" else "点下面的按钮，再在弹出的窗口里选你要看的 App。"
+            val missingPerm = !privReady() || !Settings.canDrawOverlays(this)
+            val hint = if (missingPerm) "点下面的按钮，按提示允许下方两项，就能开始。"
+                else "点下面的按钮，再在弹出的窗口里选你要听的 App。"
             renderService()
             if (!prefs.byokReady) {
                 // nothing else to set up: without an LLM API there is nothing to start, so the one action goes there
@@ -562,16 +568,33 @@ class MainActivity : Activity() {
 
     // ---- permissions ---------------------------------------------------------------------------------------
 
-    private fun hasAudio() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    /** Re-reads whether the privileged capture is usable (Shizuku / Sui with permission, or root); off the UI thread. */
+    private fun refreshPriv(again: (() -> Unit)? = null) {
+        val app = applicationContext
+        Thread({
+            runCatching { PrivCaptureClient.prepare(app) }
+            privMode = PrivCaptureClient.currentMode
+            privChecked = true
+            main.post {
+                if (!isDestroyed) { renderPermissions(); render(); again?.invoke() }
+            }
+        }, "priv-check").start()
+    }
+
+    private fun privReady() = privMode != PrivCaptureClient.Mode.NONE && privChecked
 
     private fun renderPermissions() {
         permList.removeAllViews()
         // the home page shows this card only while something required is missing; after that it is just noise
         findViewById<View>(R.id.permCard).visibility =
-            if (hasAudio() && Settings.canDrawOverlays(this)) View.GONE else View.VISIBLE
-        permRow("① 听手机里播放的声音", "只听 App 播放出来的声音，不用麦克风", hasAudio(), permList) {
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_PERM_ONLY)
+            if (privReady() && Settings.canDrawOverlays(this)) View.GONE else View.VISIBLE
+        val privSub = when {
+            !privChecked -> "正在检查…"
+            privMode == PrivCaptureClient.Mode.SHIZUKU -> "通过 Shizuku / Sui 只采集选中的那个 App 的声音"
+            privMode == PrivCaptureClient.Mode.ROOT -> "通过 root 只采集选中的那个 App 的声音"
+            else -> "只采集选中的那个 App 的声音，不用麦克风，也不用录屏授权"
         }
+        permRow("① 听选中 App 的声音", privSub, privReady(), permList) { askPriv() }
         permRow("② 在屏幕上显示字幕", "让字幕浮在其他 App 上面", Settings.canDrawOverlays(this), permList) {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
         }
@@ -580,13 +603,28 @@ class MainActivity : Activity() {
         notifBox.removeAllViews()
         findViewById<View>(R.id.notifSection).visibility = if (Build.VERSION.SDK_INT >= 33) View.VISIBLE else View.GONE
         if (Build.VERSION.SDK_INT >= 33) {
-            val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            val ask = { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_PERM_ONLY) }
+            val granted = checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+            val ask = { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), REQ_PERM_ONLY) }
             permRow("通知（可以不开）", "在通知栏显示运行状态和「停止」按钮", granted, permList, ask)
             permRow("通知", "在通知栏显示运行状态和「停止」按钮", granted, notifBox, ask)
         }
     }
 
+    /** "去允许" on the first row: Shizuku prompts for its permission; without Shizuku, explains where root comes from. */
+    private fun askPriv() {
+        if (PrivCaptureClient.shizukuAvailable && !PrivCaptureClient.shizukuReady) {
+            PrivCaptureClient.requestShizukuPermission()
+            return
+        }
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("需要 Shizuku / Sui 或 root")
+            .setMessage("现在听 App 的声音靠 root 或 Shizuku / Sui 的特权完成：它会直接采集你选的那个 App 的声音，不用录屏授权，也不用麦克风。\n\n" +
+                "· 已 root：安装 Sui（Magisk 模块）或 Shizuku 并以 root 启动即可。\n" +
+                "· 没 root：安装 Shizuku，通过无线调试启动，回到这里点「去允许」。")
+            .setNegativeButton("关闭", null)
+            .setPositiveButton("重新检查") { _, _ -> refreshPriv() }
+            .show()
+    }
 
     private fun permRow(title: String, sub: String, granted: Boolean, parent: LinearLayout, grant: () -> Unit) {
         val dp = resources.displayMetrics.density
@@ -1748,49 +1786,70 @@ class MainActivity : Activity() {
         }
         // a connectivity test still running would probe the same service again alongside the session's own probe
         byokTest?.let { it.cancel(); byokTest = null; renderTranslate() }
-        if (!hasAudio()) {
-            val ask = mutableListOf(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= 33) ask += Manifest.permission.POST_NOTIFICATIONS // optional
-            requestPermissions(ask.toTypedArray(), REQ_START)
-            return
-        }
         if (!Settings.canDrawOverlays(this)) {
             startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
             return
         }
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_PROJECTION)
+        if (!privReady()) {
+            // check again now (the user may have just started Shizuku / granted root), then continue to the picker
+            refreshPriv { if (privReady()) pickApp() }
+            if (!PrivCaptureClient.shizukuAvailable && privChecked) askPriv()
+            return
+        }
+        pickApp()
+    }
+
+    /** Shows the running apps (playing ones first) and starts captioning the one tapped. */
+    private fun pickApp() {
+        val dialog = com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("选要听哪个 App 的声音")
+            .setMessage("正在查找正在运行的 App…")
+            .setNegativeButton("取消", null)
+            .show()
+        Thread({
+            val apps = PrivCaptureClient.listApps(this)
+            main.post {
+                if (!dialog.isShowing || isDestroyed) return@post
+                if (apps.isEmpty()) {
+                    dialog.setMessage("没找到可以选的 App。先打开要看的视频或直播 App 再回来试；确认它不是系统应用。")
+                    return@post
+                }
+                dialog.dismiss()
+                showAppList(apps)
+            }
+        }, "priv-apps").start()
+    }
+
+    private fun showAppList(apps: List<PrivCaptureClient.App>) {
+        val titles = apps.map { it.title }.toTypedArray()
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+            .setTitle("要听哪个 App 的声音")
+            .setItems(titles) { _, i -> startWith(apps[i]) }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun startWith(app: PrivCaptureClient.App) {
+        // the recognition model of the spoken language: the session loads it when it starts
+        try {
+            CaptionService.start(this, app.uid)
+        } catch (e: android.app.ForegroundServiceStartNotAllowedException) {
+            startRefused = true; render()
+            return
+        }
+        moveTaskToBack(true)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         renderPermissions()
         render()
-        if (requestCode == REQ_START && hasAudio()) start()
-        else if (requestCode == REQ_START) status(R.color.err, "需要允许「听手机里播放的声音」", "只用来听 App 播放出来的声音，不会用麦克风。请再点一次开始，并选择「允许」。")
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == REQ_PROJECTION && resultCode == RESULT_OK && data != null) {
-            // Seen on Android 15 with "a single app": the system refused the foreground service here
-            // (mAllowStartForeground false). Show it instead of crashing; the exact trigger is not pinned down.
-            try {
-                CaptionService.start(this, resultCode, data)
-            } catch (e: android.app.ForegroundServiceStartNotAllowedException) {
-                startRefused = true; render()
-                return
-            }
-            moveTaskToBack(true)
-        }
     }
 
     private companion object {
         /** set by an activity a configuration change ends during a manual update check, read by its replacement */
         var manualCheckStopped = false
-        const val REQ_START = 1      // runtime permission asked on the way to starting subtitles
-        const val REQ_PROJECTION = 2
         val STYLE_KEYS = setOf("textSp", "bgAlpha", "widthFrac", "heightFrac", "showJa", "showStats", "keepSentences", "keepChars", "palette")
-        const val REQ_PERM_ONLY = 3  // "去开启" in the permission list: grant only, never start
+        const val REQ_PERM_ONLY = 3  // "去允许" in the permission list: grant only, never start
         const val LOGS_BEFORE_SCROLL = 5
         /** where the project lives (set by the author; the repository may not be public yet) */
         const val REPO_URL = "https://github.com/KorenKrita/simul-subtitle"

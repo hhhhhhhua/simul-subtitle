@@ -6,7 +6,7 @@
 
 ```text
 系统 / 应用播放的声音（16 kHz 单声道 PCM）
-  ├─ Android : AudioPlaybackCapture（录制其他 App 的媒体/游戏音频）
+  ├─ Android : Shizuku / Sui 或 root 特权进程里自建 AudioMix 回路，只采集选中 App（uid）的声音
   ├─ macOS   : sysaudio（Core Audio Process Tap 捕获整机音频）
   └─ Windows : sysaudio.exe（WASAPI Loopback 捕获默认播放设备音频）
         │
@@ -56,7 +56,9 @@
 
 | 文件 | 职责 |
 |---|---|
-| `CaptionService.kt` | 前台服务：采集 `AudioPlaybackCapture` 音频、从 APK `assets` 加载模型、驱动 `Pipeline`、管理悬浮窗生命周期 |
+| `CaptionService.kt` | 前台服务：经 `PrivCaptureClient` 采集选中 App 的音频、从 APK `assets` 加载模型、驱动 `Pipeline`、管理悬浮窗生命周期 |
+| `PrivCaptureClient.kt` | 与特权侧通信：优先通过 Shizuku / Sui 用户服务（`priv/PrivCaptureService.java`，在 shell 或 root 进程）列出在运行的 App、启动单 App 采集；否则用 `su` 以 root 运行 `priv/PrivCapture.java` 独立 dex（`assets/priv/priv-capture.dex`） |
+| `priv/PrivCapture.java` | 反射注册 `AudioPolicy` / `AudioMix`（`ROUTE_FLAG_RENDER\|LOOP_BACK`、按 uid 匹配、`allowPrivilegedPlaybackCapture`），读取 16 kHz 单声道 PCM 并经管道按帧（13 字节头 + float32）回传 |
 | `Engines.kt` | `sherpa-onnx` 离线识别与 Silero VAD 的 Android 封装（模型在 APK 内不压缩存放，直接读取） |
 | `CaptionOverlayView.kt` | 悬浮字幕视图、四角拖拽缩放与工具栏交互 |
 | `MainActivity.kt` | 首页与设置页界面 |

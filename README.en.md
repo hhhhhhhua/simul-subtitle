@@ -36,7 +36,7 @@
 
 ## Key Features
 
-- **Works across your apps**: Watch Bilibili, YouTube, Twitch, browser streams, or local players. On Android, the app captures internal audio from any app that permits playback capture (DRM-protected streams excluded); on macOS and Windows, it captures system audio output directly without using a microphone.
+- **Works across your apps**: Watch Bilibili, YouTube, Twitch, browser streams, or local players. On Android, the app captures only the audio of the app you pick, via Shizuku/Sui or root (no screen-recording consent, no microphone); on macOS and Windows, it captures system audio output directly without using a microphone.
 - **Live drafts &amp; final subtitles**: Draft captions appear while someone is speaking and settle into a polished translation as soon as the sentence ends—or switch to final-only mode to save battery and tokens.
 - **100% on-device speech recognition**: Ships with bundled ReazonSpeech and Silero VAD models (~78 MB). Nothing extra to download, and **your audio never leaves your device**.
 - **Bring Your Own LLM (BYOK)**: Connect any OpenAI-compatible API endpoint (DeepSeek, Qwen, OpenRouter, etc.) with your own base URL, model ID, and API key. On first use, the app automatically probes and disables reasoning/thinking mode for low-latency streaming.
@@ -49,10 +49,10 @@
 
 1. **Configure your LLM API**: On first launch, tap **Configure** (去填写) on the home screen—or go to **Settings → Translation** (设置 → 翻译). Enter your OpenAI-compatible base URL, model ID, and API key, then tap **Test Connection** (测试连接).
 2. **Grant permissions**:
-   - **Android**: Allow internal audio capture and displaying over other apps when prompted.
+   - **Android**: Allow displaying over other apps, and provide Shizuku (started over wireless debugging), Sui (if rooted), or root; then allow "listen to the selected app's audio" (① 听选中 App 的声音) on the home screen when prompted.
    - **macOS**: Allow **System Audio Recording** the first time you start subtitles.
    - **Windows**: No special permissions required.
-3. **Start subtitles**: Select the spoken language (Japanese / English) on the home screen and tap **Start Captions** (开始字幕). On Android, pick the target app in the system dialog; on desktop, it listens to all system playback immediately. Switch back to your video to watch with live subtitles.
+3. **Start subtitles**: Select the spoken language (Japanese / English) on the home screen and tap **Start Captions** (开始字幕). On Android, pick the app to listen to in the pop-up (apps currently playing are listed first); only that app's audio is captured. On desktop, it listens to all system playback immediately. Switch back to your video to watch with live subtitles.
 
 ### Subtitle Overlay Controls
 
@@ -76,6 +76,7 @@ Download the latest package for your platform from the [Releases](../../releases
 - **Requirements**: Android 10 (API 29) or later, `arm64-v8a`.
 - **Install**: Download the `.apk` from [Releases](../../releases) and open it on your phone (allow *Install unknown apps* when prompted).
 - **In-app updates**: Since v0.4, the app checks for updates on launch and can download and install new releases directly. You can also check manually or disable auto-checks under **Settings → About** (设置 → 关于).
+- **Hearing an app's audio**: requires **Shizuku / Sui** or **root** (the privilege to loop back a single app's audio is granted by Android only to shell and root). On rooted phones install Sui (a Magisk module) or start Shizuku as root; otherwise install Shizuku and start it over wireless debugging. The app no longer asks for screen-recording / playback-capture consent and does not use the microphone.
 
 ### macOS
 
@@ -101,7 +102,7 @@ Download the latest package for your platform from the [Releases](../../releases
 ## FAQ
 
 **Q: Why don't subtitles appear for certain apps on Android?**
-Some apps (such as DRM-protected video players) block other apps from capturing their audio at the OS level. Desktop builds capture system output directly and do not have this limitation.
+First check that the app picked in the list is the one actually playing audio (apps marked "正在播放" / playing come first) and that it has not been killed or muted. If the app is selected but no audio arrives, it may simply not be playing or its audio may use a path that is not captured. Desktop builds capture system output directly and do not have this limitation.
 
 **Q: Which spoken languages are supported?**
 **Japanese** and **English**. Selecting the matching source language on the home screen picks the default speech model (SenseVoice for Japanese, Whisper for English; "unsure" uses one model that hears both) and also tailors the translation prompt. Stray characters of the other script that a model still writes are filtered out — see [the ASR notes](docs/asr.md). Other models tested here — a Japanese-only ReazonSpeech, Whisper small and tiny.en — can be downloaded and chosen under Settings › Subtitles › Speech recognition model. Three models are bundled, so the installer is about 540 MB; downloaded ones add nothing to it.

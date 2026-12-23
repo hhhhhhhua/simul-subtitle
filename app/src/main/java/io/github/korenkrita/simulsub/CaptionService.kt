@@ -1,6 +1,5 @@
 package io.github.korenkrita.simulsub
 
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,13 +11,6 @@ import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
-import android.media.AudioAttributes
-import android.media.AudioFormat
-import android.media.AudioPlaybackCaptureConfiguration
-import android.media.AudioRecord
-import android.media.AudioTimestamp
-import android.media.projection.MediaProjection
-import android.media.projection.MediaProjectionManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -41,7 +33,8 @@ import java.io.File
  */
 class CaptionService : Service(), SessionHost {
     private val main = Handler(Looper.getMainLooper())
-    private var projection: MediaProjection? = null
+    /** The app whose sound the session hears (uid), chosen in the picker; -1 = none (not started). */
+    @Volatile private var targetUid = -1
     private var overlay: CaptionOverlayView? = null
     override val prefs by lazy { Prefs(this) }
     private val session by lazy { CaptionSession(this) }
@@ -58,24 +51,16 @@ class CaptionService : Service(), SessionHost {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
         // the home screen's and the notification's 暂停/继续; a service started only for it has nothing to pause
-        if (intent?.action == ACTION_PAUSE) { if (projection != null) togglePause() else stopSelf(); return START_NOT_STICKY }
-        if (projection != null) return START_NOT_STICKY
-
-        startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        if (intent?.action == ACTION_PAUSE) { if (running) togglePause() else stopSelf(); return START_NOT_STICKY }
+        if (running) return START_NOT_STICKY
+        val uid = intent?.getIntExtra(EXTRA_UID, -1) ?: -1
+        if (uid < 0) { stopSelf(); return START_NOT_STICKY }
+        targetUid = uid
+        startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         registerReceiver(screenOn, android.content.IntentFilter(Intent.ACTION_SCREEN_ON))
         // a screen plugged in or pulled out: the captions follow (自动 switches screens, 外接屏 waits for one)
         listenScreens = true
         getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayListener, main)
-        @Suppress("DEPRECATION")
-        val data: Intent? = intent?.getParcelableExtra(EXTRA_DATA)
-        val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
-        if (data == null) { stopSelf(); return START_NOT_STICKY }
-        val mpm = getSystemService(MediaProjectionManager::class.java)
-        val p = mpm.getMediaProjection(code, data) ?: run { stopSelf(); return START_NOT_STICKY }
-        p.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() { stopSelf() } // user revoked sharing
-        }, main)
-        projection = p
         running = true
         showOverlay()
         session.start()
@@ -111,59 +96,15 @@ class CaptionService : Service(), SessionHost {
         }
     }
 
-    @SuppressLint("MissingPermission") // checked in MainActivity
+    /**
+     * The session's audio: the chosen app's playback, recorded by root / Shizuku ([PrivCaptureClient]). No
+     * MediaProjection consent dialog and no RECORD_AUDIO; the policy mix matches that app's uid only.
+     */
     override fun openAudio(log: SessionLog?): AudioSource {
-        val p = projection ?: error("屏幕共享已结束")
-        val cfg = AudioPlaybackCaptureConfiguration.Builder(p)
-            .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-            .addMatchingUsage(AudioAttributes.USAGE_GAME)
-            .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-            .build()
-        val fmt = AudioFormat.Builder()
-            .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-            .setSampleRate(16_000)
-            .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
-            .build()
-        val minBuf = AudioRecord.getMinBufferSize(16_000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-        val rec = AudioRecord.Builder()
-            .setAudioFormat(fmt)
-            .setBufferSizeInBytes(maxOf(minBuf, 16_000 * 4 * 2)) // 2 s of slack
-            .setAudioPlaybackCaptureConfig(cfg)
-            .build()
-        try {
-            check(rec.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord 初始化失败" }
-            rec.startRecording()
-            check(rec.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "无法开始录音（可能被其他 App 占用）" }
-        } catch (e: Throwable) { rec.release(); throw e }
-        return object : AudioSource {
-            @Volatile private var cancelled = false
-            private val ts = AudioTimestamp()
-            private var framesRead = 0L
-            override var estimated = true; private set
-            // Non-blocking reads: cancel is only a flag, so the main thread never touches AudioRecord and the
-            // session thread is the only one that calls stop()/release().
-            override fun read(frame: FloatArray): Long {
-                var off = 0
-                while (off < frame.size) {
-                    if (cancelled) return -1
-                    val n = rec.read(frame, off, frame.size - off, AudioRecord.READ_NON_BLOCKING)
-                    check(n >= 0) { "读取音频失败 ($n)" }
-                    if (n == 0) Thread.sleep(10)
-                    off += n
-                }
-                framesRead += frame.size
-                // Capture time of this frame's last sample, from the HAL timestamp when available,
-                // so time spent waiting in the AudioRecord buffer counts as latency.
-                val hal = rec.getTimestamp(ts, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS
-                estimated = !hal
-                return if (hal) (ts.nanoTime + (framesRead - ts.framePosition) * 1_000_000_000L / 16_000) / 1_000_000
-                else monoMs() // read time: underestimates latency by the time spent in the AudioRecord buffer
-            }
-            // playback capture does not end by itself: the user ends sharing, and the service stops
-            override fun endReason(): String? = null
-            override fun close() { runCatching { rec.stop() }; rec.release() }
-            override fun cancel() { cancelled = true }
-        }
+        val uid = targetUid
+        check(uid >= 0) { "没有选择要听哪个 App 的声音，请回到首页重新开始" }
+        log?.write(mapOf("ev" to "priv_mode", "mode" to PrivCaptureClient.currentMode.name.lowercase(), "uid" to uid))
+        return PrivCaptureClient.open(this, uid)
     }
 
     override fun show(lines: List<CaptionLine>, diag: String?, mtLight: ServiceStatus.Light, jevLight: ServiceStatus.Light,
@@ -444,8 +385,6 @@ class CaptionService : Service(), SessionHost {
         runCatching { unregisterReceiver(screenOn) }
         if (listenScreens) { getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayListener); listenScreens = false }
         running = false; paused = false; ended = false
-        projection?.stop()
-        projection = null
         removeOverlay()
         super.onDestroy()
     }
@@ -481,11 +420,11 @@ class CaptionService : Service(), SessionHost {
 
     companion object {
         private const val TAG = "jpsub"
-        const val EXTRA_CODE = "code"
+        /** the app to hear: its uid */
+        const val EXTRA_UID = "uid"
         /** WindowManager.LayoutParams.PRIVATE_FLAG_NO_MOVE_ANIMATION (hidden) */
         private const val PRIVATE_FLAG_NO_MOVE_ANIMATION = 0x40
 
-        const val EXTRA_DATA = "data"
         const val ACTION_STOP = "stop"
         /** flips the running session's pause */
         const val ACTION_PAUSE = "pause"
@@ -502,9 +441,9 @@ class CaptionService : Service(), SessionHost {
         @Volatile var ended = false
             private set
 
-        fun start(ctx: Context, code: Int, data: Intent) {
+        fun start(ctx: Context, uid: Int) {
             ctx.startForegroundService(
-                Intent(ctx, CaptionService::class.java).putExtra(EXTRA_CODE, code).putExtra(EXTRA_DATA, data),
+                Intent(ctx, CaptionService::class.java).putExtra(EXTRA_UID, uid),
             )
         }
 

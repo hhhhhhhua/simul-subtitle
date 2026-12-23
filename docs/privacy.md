@@ -13,7 +13,7 @@
 
 | 维度 | Android | macOS | Windows |
 |---|---|---|---|
-| **音频采集方式** | `AudioPlaybackCapture`（内录其他 App 媒体/游戏声音，不用麦克风） | `sysaudio`（Core Audio Process Tap 捕获整机播放声音，不用麦克风） | `sysaudio.exe`（WASAPI Loopback 捕获默认播放设备声音，不用麦克风） |
+| **音频采集方式** | 通过 Shizuku / Sui 或 root 只采集你选中的那个 App 的播放声音（自建音频策略回路，不用麦克风，不用录屏授权） | `sysaudio`（Core Audio Process Tap 捕获整机播放声音，不用麦克风） | `sysaudio.exe`（WASAPI Loopback 捕获默认播放设备声音，不用麦克风） |
 | **配置与日志目录** | `Android/data/io.github.korenkrita.simulsub/files/` | `~/Library/Application Support/SimulSub/` | `%APPDATA%\SimulSub\` |
 | **密钥加密存储** | **Android Keystore** 加密保存 | **macOS 登录钥匙串**（服务名 `SimulSub`，经 `security` 标准输入写入，不暴露于进程命令行参数） | **Windows DPAPI** 绑定当前 Windows 账户加密，存于 `keys.json`（其他账户或电脑无法解密） |
 | **更新检查行为** | 读取公开版本清单，可在应用内下载并校验 APK 后拉起系统安装器 | 仅读取公开版本清单，发现新版时打开 GitHub 下载页 | 仅读取公开版本清单，发现新版时打开 GitHub 下载页 |
@@ -41,14 +41,13 @@
 
 | 权限名称 | 实际用途 |
 |---|---|
-| **录音（`RECORD_AUDIO`）** | Android 系统规定内录其他 App 播放音频（`AudioPlaybackCapture`）必须申请此权限；**不读取麦克风** |
-| **屏幕共享 / 投屏（`MediaProjection`）** | Android 内录其他 App 音频所必需的系统级授权弹窗；授权后仅采集手机内部播放的媒体与游戏音频 |
+| **Shizuku / Sui 授权（`moe.shizuku.manager.permission.API_V23`）或 root** | 在系统 shell / root 进程里注册只匹配所选 App 的音频采集策略；不再申请录屏 / 播放捕获授权，也不使用 `RECORD_AUDIO` 或麦克风。未授权的普通 App 无此能力 |
 | **悬浮窗（`SYSTEM_ALERT_WINDOW`）** | 在其他应用上方绘制实时字幕悬浮窗 |
 | **通知（可选）** | 显示前台服务运行状态与快捷「停止」按钮 |
 | **网络（`INTERNET`）** | 请求翻译接口、Jev 辅助接口以及检查/下载版本更新 |
 | **安装未知应用（`REQUEST_INSTALL_PACKAGES`，可选）** | 点击应用内「立即更新」后拉起系统安装界面；需你在系统设置中允许并亲自确认安装，绝不会静默安装 |
 
-> **多应用同时发声提醒**：受操作系统音频内录接口机制决定，App 采集的是所有允许被内录的媒体、游戏或未分类声音（Android 的 `USAGE_MEDIA`、`USAGE_GAME`、`USAGE_UNKNOWN`，以及电脑端的系统混音输出），并未按单个进程隔离。若观看视频时后台有其他软件同时发声，其语音也可能被识别并发送给翻译接口；不想被识别的音源请在使用字幕期间暂停播放。
+> **多应用同时发声提醒**：Android 端只采集你在弹窗里选中的那个 App（按进程 uid 匹配）的媒体、游戏或未分类声音，别的 App 同时发声不会混入。电脑端仍采集系统混音输出：若观看视频时后台有其他软件同时发声，其语音也可能被识别并发送给翻译接口；不想被识别的音源请在使用字幕期间暂停播放。
 
 ### 桌面端权限说明
 
