@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import io.github.korenkrita.simulsub.priv.IPrivCapture
@@ -37,6 +38,22 @@ object PrivCaptureClient {
     /** One running app the user can pick; [playing] = a media player of it is playing right now. */
     data class App(val uid: Int, val pid: Int, val pkg: String, val name: String, val label: String, val playing: Boolean) {
         val title: String get() = if (playing) "$label · 正在播放" else label
+    }
+
+    /** One display with the apps running on it (package/activity pairs, as the privileged side sees them). */
+    data class Screen(val id: Int, val name: String, val flags: Int, val width: Int, val height: Int,
+                      /** true = reports EDID product info (internal, HDMI / USB-C); false = virtual (OneStep, cast). */
+                      val edid: Boolean,
+                      /** "pkg" to "activity": the top activity of each visible task on the display. */
+                      val apps: List<Pair<String, String>>,
+                      /** "pkg" to the launcher label, as the privileged (shell / root) side resolves it. */
+                      val labels: Map<String, String> = emptyMap()) {
+        /** An app running on this display whose top activity is the OneStep main screen. */
+        val hasOneStep: Boolean get() = apps.any { (pkg, act) ->
+            (pkg.contains("onestep", true) || pkg.contains("sangluo", true) || pkg.contains("coloros.onestep", true)) &&
+                act.substringAfterLast('.').contains("MainActivity", true)
+        }
+        val isVirtual: Boolean get() = !edid || name.contains("OneStep", true) || name.contains("virtual", true)
     }
 
     /** How the privileged side is reached now. */
@@ -149,6 +166,106 @@ object PrivCaptureClient {
         } finally { runCatching { p.destroy() } }
         failure?.let { error(it) }
         return parseApps(rows)
+    }
+
+    // ---- displays -------------------------------------------------------------------------------------------
+
+    @Volatile private var cached: List<Screen> = emptyList()
+
+    /** The last display list with apps from the privileged side (empty until one is read). */
+    val cachedScreens: List<Screen> get() = cached
+
+    /**
+     * Every display the captions can go on: the privileged list (all displays, virtual included, with the apps
+     * running on each), or — before Shizuku / root is ready — only what [DisplayManager] reports, without apps.
+     * Call off the main thread when the privileged side may need to start `su`.
+     */
+    fun screens(ctx: Context): List<Screen> {
+        val viaPriv = runCatching { listDisplays(ctx) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        if (viaPriv != null) { cached = viaPriv; return viaPriv }
+        return localScreens(ctx)
+    }
+
+    /** The displays this app can see without privilege, merged with the last privileged app list; never blocks. */
+    fun quickScreens(ctx: Context): List<Screen> = mergeLocal(ctx, cached)
+
+    private fun localScreens(ctx: Context): List<Screen> {
+        val dm = ctx.getSystemService(DisplayManager::class.java) ?: return emptyList()
+        return dm.getDisplays().filter { it.isValid }.map { d ->
+            val product = runCatching { d.deviceProductInfo != null }.getOrDefault(false)
+            Screen(d.displayId, d.name ?: "", d.flags, d.width, d.height, product, emptyList())
+        }
+    }
+
+    /** Displays from [DisplayManager] with the apps from [known] (a privileged list read earlier), matched by id. */
+    private fun mergeLocal(ctx: Context, known: List<Screen>): List<Screen> {
+        val byId = known.associateBy { it.id }
+        return localScreens(ctx).map { local ->
+            val k = byId[local.id] ?: return@map local
+            local.copy(apps = k.apps, labels = k.labels)
+        }
+    }
+
+    /** Blocks (off the main thread): every display (internal, external, virtual) with the visible apps on each. */
+    fun listDisplays(ctx: Context): List<Screen> {
+        if (prepare(ctx) == Mode.NONE) return emptyList()
+        if (mode == Mode.SHIZUKU) runCatching { listDisplaysViaShizuku() }.getOrNull()?.let { return it }
+        if (mode == Mode.ROOT || hasRoot()) runCatching { listDisplaysViaRoot(ctx) }.getOrNull()?.let { return it }
+        return emptyList()
+    }
+
+    private fun parseDisplays(rows: List<String>): List<Screen> = rows.mapNotNull { row ->
+        if (!row.startsWith("display\t")) return@mapNotNull null
+        val f = row.split('\t')
+        if (f.size < 7) return@mapNotNull null
+        val id = f[1].toIntOrNull() ?: return@mapNotNull null
+        val flags = f[2].toIntOrNull() ?: 0
+        val w = f[3].toIntOrNull() ?: 0
+        val h = f[4].toIntOrNull() ?: 0
+        val edid = f[5] == "1"
+        // each app: "pkg/activity" then its label (the helper's next field; empty when it could not be resolved)
+        val apps = mutableListOf<Pair<String, String>>()
+        val labels = mutableMapOf<String, String>()
+        var i = 7
+        while (i < f.size) {
+            val comp = f[i].trim(); i++
+            val label = if (i < f.size) f[i].trim() else ""
+            val slash = comp.indexOf('/')
+            if (slash > 0) {
+                val pkg = comp.substring(0, slash)
+                val act = comp.substring(slash + 1)
+                apps.add(pkg to act)
+                if (label.isNotEmpty()) labels[pkg] = label
+            }
+        }
+        Screen(id, f[6], flags, w, h, edid, apps, labels)
+    }
+
+    private fun listDisplaysViaShizuku(): List<Screen> = synchronized(lock) {
+        val svc = bindService() ?: error("Shizuku 特权服务没有启动")
+        val token = svc.requestDisplays()
+        val end = System.currentTimeMillis() + 4000
+        while (!svc.displaysDone(token) && System.currentTimeMillis() < end) Thread.sleep(20)
+        parseDisplays(svc.displays(token).toList())
+    }
+
+    private fun listDisplaysViaRoot(ctx: Context): List<Screen> {
+        val dex = extractDex(ctx)
+        val p = ProcessBuilder("su", "-c", "CLASSPATH=$dex /system/bin/app_process /system/bin $DEX_MAIN --displays")
+            .redirectErrorStream(true).start()
+        val rows = mutableListOf<String>()
+        var failure: String? = null
+        try {
+            p.inputStream.bufferedReader().forEachLine { l ->
+                when {
+                    l.startsWith("display\t") -> rows += l
+                    l.startsWith("displays_error ") -> failure = l.removePrefix("displays_error ")
+                }
+            }
+            if (!p.waitFor(6, TimeUnit.SECONDS)) failure = failure ?: "列出显示器超时"
+        } finally { runCatching { p.destroy() } }
+        failure?.let { error(it) }
+        return parseDisplays(rows)
     }
 
     // ---- the capture ----------------------------------------------------------------------------------------

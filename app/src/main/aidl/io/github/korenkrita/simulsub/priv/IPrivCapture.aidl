@@ -23,6 +23,14 @@ interface IPrivCapture {
     ParcelFileDescriptor start(int uid) = 4;
     boolean running() = 5;
     void stop() = 6;
+
+    // ---- displays and the running apps on each ----
+    /** A new display-list token; listing runs on its own thread. */
+    int requestDisplays() = 7;
+    boolean displaysDone(int token) = 8;
+    /** One row per display: "display\tid\tflags\tw\th\tname[\tpkg/activity...]". */
+    String[] displays(int token) = 9;
+
     /** Reserved by Shizuku: called to destroy the user service. */
     void destroy() = 16777114;
 }

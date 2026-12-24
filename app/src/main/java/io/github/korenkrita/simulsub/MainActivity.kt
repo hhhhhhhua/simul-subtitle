@@ -90,6 +90,7 @@ class MainActivity : Activity() {
         setupStyle()
         renderTranslate()
         renderDisplays()
+        refreshScreens()
         PrivCaptureClient.onPermissionResult = { main.post { refreshPriv() } }
         refreshPriv()
         findViewById<LinearLayout>(R.id.themeBox).apply {
@@ -136,6 +137,7 @@ class MainActivity : Activity() {
         if (on) {
             loadStyle() // the preview needs the stage's real width, known once the page is laid out
             findViewById<View>(R.id.previewStage).post { loadStyle() }
+            refreshScreens()
         } else { showSize(false); renderLang() }
     }
 
@@ -464,6 +466,7 @@ class MainActivity : Activity() {
         renderTranscripts()
         renderLogs()
         render()
+        if (inSettings) refreshScreens()
         main.post(ticker)
         updater.resume()
     }
@@ -1593,55 +1596,143 @@ class MainActivity : Activity() {
 
     // ---- which screen the captions go on ---------------------------------------------------------------------
 
-    /** A connected screen the captions may use, as the settings row lists it. */
-    private class Screen(val id: Int, val name: String, val w: Int, val h: Int)
-
-    /** The screens the captions can go on: the phone's own, and every connected one (HDMI, USB-C, a dock). */
-    private fun screens(): List<Screen> {
-        val dm = getSystemService(android.hardware.display.DisplayManager::class.java) ?: return listOf(phoneScreen())
-        val external = dm.getDisplays(android.hardware.display.DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-            .filter { it.isValid && it.displayId != android.view.Display.DEFAULT_DISPLAY }
-            // ColorOS's OneStep / cast screens are virtual and carry no EDID product info; a real cable always does
-            .filter { runCatching { it.deviceProductInfo != null }.getOrDefault(false) }
-            .sortedBy { it.displayId }
-            .map { Screen(it.displayId, it.name, it.width, it.height) }
-        return listOf(phoneScreen()) + external
+    /**
+     * Every display the captions may go on: the phone first, then all external (physical and virtual) screens, with
+     * the apps running on each. OneStep's display is pinned to the top so it is the first selectable option.
+     * [screens] never blocks: the privileged list (with the app icons) is read off the UI thread by [refreshScreens].
+     */
+    private fun screens(): List<PrivCaptureClient.Screen> {
+        val all = runCatching { PrivCaptureClient.quickScreens(this) }.getOrDefault(emptyList())
+            .filter { it.width > 0 && it.height > 0 }
+            .sortedWith(compareByDescending<PrivCaptureClient.Screen> { it.id == Prefs.DISPLAY_PHONE_ID }
+                .thenByDescending { it.hasOneStep }.thenBy { it.id })
+        return if (all.any { it.id == Prefs.DISPLAY_PHONE_ID }) all else all.withPhone()
     }
 
-    private fun phoneScreen() = Screen(
-        Prefs.DISPLAY_PHONE_ID, "本机屏幕",
-        resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels,
-    )
+    /** The local displays alone when the privileged list could not be read at all. */
+    private fun List<PrivCaptureClient.Screen>.withPhone(): List<PrivCaptureClient.Screen> {
+        if (any { it.id == Prefs.DISPLAY_PHONE_ID }) return this
+        val dm = getSystemService(android.hardware.display.DisplayManager::class.java) ?: return this
+        val phone = runCatching { dm.getDisplay(Prefs.DISPLAY_PHONE_ID) }.getOrNull() ?: return this
+        return listOf(PrivCaptureClient.Screen(
+            Prefs.DISPLAY_PHONE_ID, "本机屏幕", phone.flags, phone.width, phone.height,
+            true, emptyList(),
+        )) + this
+    }
 
-    /** "字幕显示在哪" in 设置 › 字幕 › 显示: 自动 / this phone / a particular connected screen. */
+    /**
+     * Re-reads the display list from the privileged side (all displays and the visible tasks on each) off the UI
+     * thread, then redraws the picker. A failure keeps the non-blocking list from [screens].
+     */
+    private fun refreshScreens() {
+        Thread({
+            runCatching { PrivCaptureClient.screens(this) }
+            main.post { if (!isDestroyed && inSettings) renderDisplays() }
+        }, "priv-displays").start()
+    }
+
+    /**
+     * "字幕显示在哪" in 设置 › 字幕 › 显示: every physical and virtual display, each with the icons of the apps
+     * running on it. OneStep's display comes first (it is what 自动 and the first option pick). A chosen display that
+     * is gone falls back to the phone and keeps its id, so plugging it back in takes the captions over again.
+     */
     private fun renderDisplays() {
         val box = findViewById<LinearLayout>(R.id.displayRow)
+        drawDisplays(box, screens(), prefs.captionDisplay)
+    }
+
+    private fun drawDisplays(box: LinearLayout, all: List<PrivCaptureClient.Screen>, mode: String) {
         box.removeAllViews()
-        val all = screens()
-        val external = all.drop(1)
-        val mode = prefs.captionDisplay
-        // 自动 goes to the biggest connected screen; a chosen screen that is plugged out falls back to the phone and
-        // keeps its id, so plugging it back in takes the captions over again
-        val options = buildList {
-            add(Prefs.DISPLAY_AUTO to if (external.isEmpty()) "自动（现在只用本机屏幕）" else "自动（用 ${external.maxByOrNull { it.w.toLong() * it.h }!!.name}）")
-            add(Prefs.DISPLAY_PHONE to "只显示在本机屏幕上")
-            for (s in external) add(s.id.toString() to "${s.name}（${s.w}×${s.h}）")
+        // every display except the phone: OneStep's display first, then the rest by id
+        val external = all.filter { it.id != Prefs.DISPLAY_PHONE_ID }
+            .sortedWith(compareByDescending<PrivCaptureClient.Screen> { it.hasOneStep }.thenBy { it.id })
+        val autoTarget = external.firstOrNull { it.hasOneStep } ?: external.maxByOrNull { it.width.toLong() * it.height }
+        // 自动 targets the OneStep display (the first one), else the biggest connected screen
+        // value -> display (null for 自动; the phone screen is its own row)
+        val options: List<Pair<String, PrivCaptureClient.Screen?>> = buildList {
+            // the first display row is the OneStep main-activity display when there is one (or just the first)
+            for (s in external) add(s.id.toString() to s)
+            // the phone's own screen: "本机屏幕" (id 0 is the phone in the privileged list too)
+            add(Prefs.DISPLAY_PHONE to all.firstOrNull { it.id == Prefs.DISPLAY_PHONE_ID })
+            add(Prefs.DISPLAY_AUTO to null)
             // the chosen screen is gone: say so instead of silently showing a row that does nothing
             if (mode.toIntOrNull() != null && all.none { it.id.toString() == mode }) {
-                add(mode to "已选的外接屏（现在没接，先用本机屏幕）")
+                add(mode to null)
             }
         }
-        box.addView(choice(options, mode) { if (prefs.captionDisplay != it) prefs.captionDisplay = it })
+        // in 自动 mode the first display row (OneStep's display, else the first) shows as selected
+        val effective = if (mode == Prefs.DISPLAY_AUTO) (autoTarget?.id?.toString() ?: Prefs.DISPLAY_PHONE) else mode
+        for ((value, screen) in options) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = (48 * dpx).toInt()
+                setPadding((2 * dpx).toInt(), (4 * dpx).toInt(), (2 * dpx).toInt(), (4 * dpx).toInt())
+                setBackgroundResource(R.drawable.spinner_pill)
+                isClickable = true; isFocusable = true
+            }
+            val chosen = value == effective
+            val radio = android.widget.RadioButton(this).apply {
+                isChecked = chosen; isClickable = false; isFocusable = false
+                buttonTintList = ColorStateList.valueOf(if (chosen) getColor(R.color.brand) else getColor(R.color.muted))
+            }
+            row.addView(radio)
+            val label = when {
+                value == Prefs.DISPLAY_AUTO -> if (autoTarget == null) "自动（现在只用本机屏幕）" else "自动（用 ${autoTarget.name}）"
+                value == Prefs.DISPLAY_PHONE && screen == null -> "只显示在本机屏幕上"
+                value == Prefs.DISPLAY_PHONE -> "只显示在本机屏幕上（${screen!!.width}×${screen.height}）"
+                screen != null -> "${screen.name}（${screen.width}×${screen.height}）" +
+                    (if (screen.isVirtual) " · 虚拟屏" else "") + (if (screen.hasOneStep) " · OneStep" else "")
+                else -> "已选的外接屏（现在没接，先用本机屏幕）"
+            }
+            row.addView(TextView(this).apply {
+                text = label; textSize = 15f; setTextColor(getColor(if (chosen) R.color.text else R.color.text2))
+                setPadding((8 * dpx).toInt(), 0, (8 * dpx).toInt(), 0)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            // app icons running on that display (the top activity of each visible task), a few at most
+            if (screen != null) {
+                val icons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+                val shown = screen.apps.take(MAX_DISPLAY_APPS)
+                for ((pkg, _) in shown) {
+                    val icon = runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
+                    if (icon != null) {
+                        icons.addView(android.widget.ImageView(this@MainActivity).apply {
+                            setImageDrawable(icon)
+                            layoutParams = LinearLayout.LayoutParams((22 * dpx).toInt(), (22 * dpx).toInt()).apply { marginEnd = (3 * dpx).toInt() }
+                        })
+                    } else {
+                        icons.addView(TextView(this@MainActivity).apply {
+                            text = screen.labels[pkg] ?: pkg.substringAfterLast('.').take(2).uppercase()
+                            textSize = 11f
+                            setTextColor(getColor(R.color.text2)); setPadding((4 * dpx).toInt(), 0, (4 * dpx).toInt(), 0)
+                        })
+                    }
+                }
+                if (screen.apps.size > shown.size) icons.addView(TextView(this@MainActivity).apply {
+                    text = "+${screen.apps.size - shown.size}"; textSize = 11f; setTextColor(getColor(R.color.muted))
+                })
+                row.addView(icons)
+            }
+            row.setOnClickListener {
+                val newMode = if (value == Prefs.DISPLAY_PHONE) Prefs.DISPLAY_PHONE else if (value == Prefs.DISPLAY_AUTO) Prefs.DISPLAY_AUTO else value
+                if (prefs.captionDisplay != newMode) prefs.captionDisplay = newMode
+                drawDisplays(box, screens(), newMode)
+            }
+            box.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = (4 * dpx).toInt()
+            })
+        }
         box.addView(hint(if (external.isEmpty()) {
-            "用 HDMI 或 USB-C 接一块屏幕后，可以在这里选它：字幕只出现在那块屏幕上，手机屏幕留着做别的。"
+            "用 HDMI 或 USB-C 接一块屏幕，或打开 OneStep / 投屏后，这里会列出它们和运行在上面的 App；字幕只出现在选好的屏幕上。"
         } else {
-            "字幕只显示在选好的屏幕上；手机屏幕可以做别的，两块屏幕互不影响。拔掉外接屏时字幕回到本机屏幕，重新插上再回去。"
+            "列出的每块屏幕（手机的、外接的、OneStep 等虚拟屏）都带正在运行的 App 图标；选 OneStep 的屏幕，字幕只出现在那块屏上，不影响手机屏幕。拔掉外接屏时字幕回到本机屏幕，重新插上再回去。"
         }))
         // plugged in / pulled out while this page is open: the row follows
         screensListener?.let { getSystemService(android.hardware.display.DisplayManager::class.java)?.unregisterDisplayListener(it) }
         screensListener = object : android.hardware.display.DisplayManager.DisplayListener {
-            override fun onDisplayAdded(displayId: Int) { main.post { renderDisplays() } }
-            override fun onDisplayRemoved(displayId: Int) { main.post { renderDisplays() } }
+            override fun onDisplayAdded(displayId: Int) { main.post { renderDisplays(); refreshScreens() } }
+            override fun onDisplayRemoved(displayId: Int) { main.post { renderDisplays(); refreshScreens() } }
             override fun onDisplayChanged(displayId: Int) {}
         }.also { getSystemService(android.hardware.display.DisplayManager::class.java)?.registerDisplayListener(it, main) }
     }
@@ -1851,6 +1942,8 @@ class MainActivity : Activity() {
         val STYLE_KEYS = setOf("textSp", "bgAlpha", "widthFrac", "heightFrac", "showJa", "showStats", "keepSentences", "keepChars", "palette")
         const val REQ_PERM_ONLY = 3  // "去允许" in the permission list: grant only, never start
         const val LOGS_BEFORE_SCROLL = 5
+        /** App icons shown per display row before "+N". */
+        const val MAX_DISPLAY_APPS = 5
         /** where the project lives (set by the author; the repository may not be public yet) */
         const val REPO_URL = "https://github.com/KorenKrita/simul-subtitle"
         /** Settings categories: the list shown for each, and its tab label. */

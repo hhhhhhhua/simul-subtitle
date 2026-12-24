@@ -62,7 +62,12 @@ class CaptionService : Service(), SessionHost {
         listenScreens = true
         getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayListener, main)
         running = true
-        showOverlay()
+        // the display list with the apps on each (for 自动: OneStep's display) comes from the privileged side and
+        // may start `su` / wait on Shizuku: read it off the main thread, then place the overlay
+        overlayThread = Thread({
+            runCatching { PrivCaptureClient.screens(this) }
+            main.post { if (running && !overlayReady) { overlayReady = true; showOverlay() } }
+        }, "caption-display").also { it.start() }
         session.start()
         return START_NOT_STICKY
     }
@@ -131,7 +136,11 @@ class CaptionService : Service(), SessionHost {
     }
     override fun finished() { stopSelf() }
 
+    private var overlayReady = false
+    private var overlayThread: Thread? = null
+
     private fun showOverlay() {
+        if (!overlayReady) return
         val d = targetDisplay()
         val ctx: Context = if (d == null) this else createDisplayContext(d)
         val v = CaptionOverlayView(ctx, interactive = true)
@@ -149,23 +158,33 @@ class CaptionService : Service(), SessionHost {
     }
 
     /**
-     * The screen the captions go on, from [Prefs.captionDisplay]. Null: the phone's own screen — 本机屏幕, or 自动 with
-     * nothing connected.
+     * The screen the captions go on, from [Prefs.captionDisplay]. Null: the phone's own screen.
+     *
+     * 自动 picks the display the OneStep (ColorOS 跨屏 / 传送门) main screen is on — the virtual OneStepSlot display
+     * that carries com.sangluo.onestepc16/…MainActivity — so subtitles follow the app the user is watching there.
+     * The virtual / cast displays are not in the presentation category, so the privileged side (Shizuku / root)
+     * reports every display and the visible tasks on each; without it, the old rule (the biggest connected
+     * presentation screen, else the phone) still applies. A particular screen that is gone falls back to the phone.
      */
     private fun targetDisplay(): Display? {
         val mode = prefs.captionDisplay
         if (mode == Prefs.DISPLAY_PHONE) return null
         val dm = getSystemService(DisplayManager::class.java) ?: return null
-        // The system's presentation screens: HDMI, USB-C, a dock. Not the phone, and not (on ColorOS) the OneStep /
-        // cast screens — those are virtual and carry no EDID product info, while a real cable always does.
-        val external = dm.getDisplays(DisplayManager.DISPLAY_CATEGORY_PRESENTATION)
-            .filter { it.isValid && it.displayId != Display.DEFAULT_DISPLAY }
-            .filter { runCatching { it.deviceProductInfo != null }.getOrDefault(false) }
+        val phone = Display.DEFAULT_DISPLAY
+        // the screens the captions may use: every valid display except the phone (internal, HDMI, USB-C, OneStep)
+        // never blocks the main thread (no Shizuku / su here): the local display list plus the last privileged app
+        // map; when that map is missing, OneStep's OneStepSlot screens are still recognised by name
+        val all = PrivCaptureClient.quickScreens(this)
+            .filter { it.id != phone && it.width > 0 && it.height > 0 }
+        val byId = all.associateBy { it.id }
         // a particular screen that is plugged out: the phone shows the captions until it is back
-        val chosen = mode.toIntOrNull()?.let { id -> external.firstOrNull { it.displayId == id } }
-        if (chosen != null) return chosen
+        val chosen = mode.toIntOrNull()?.let { id -> byId[id] }
+        if (chosen != null) return dm.getDisplay(chosen.id)
         if (mode != Prefs.DISPLAY_AUTO) return null
-        return external.maxByOrNull { it.width.toLong() * it.height }
+        // 自动: the display OneStep's MainActivity runs on (the OneStep slot the user is watching); none there:
+        // any connected screen (the list is ordered by display id, so the pick is deterministic)
+        val pick = all.firstOrNull { it.hasOneStep } ?: all.firstOrNull()
+        return pick?.let { dm.getDisplay(it.id) }
     }
 
     /**
@@ -381,6 +400,7 @@ class CaptionService : Service(), SessionHost {
     override fun onDestroy() {
         // Never blocks the main thread and never frees native objects: the session thread notices the stop,
         // finishes, waits for the pipeline workers and releases everything itself.
+        overlayThread?.interrupt()
         session.stop()
         runCatching { unregisterReceiver(screenOn) }
         if (listenScreens) { getSystemService(DisplayManager::class.java)?.unregisterDisplayListener(displayListener); listenScreens = false }

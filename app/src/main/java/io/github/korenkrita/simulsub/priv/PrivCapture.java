@@ -4,6 +4,8 @@ import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.AudioTimestamp;
+import android.hardware.display.DisplayManager;
+import android.view.Display;
 
 import java.io.FileDescriptor;
 import java.io.FileOutputStream;
@@ -50,6 +52,7 @@ public final class PrivCapture {
     public static void main(String[] args) {
         String a0 = args.length > 0 ? args[0] : "";
         if (a0.equals("--apps")) { printApps(); return; }
+        if (a0.equals("--displays")) { printDisplays(); return; }
         int uid = -1;
         try { if (args.length > 0) uid = Integer.parseInt(args[0]); } catch (Exception ignored) {}
         Capture c = null;
@@ -360,6 +363,16 @@ public final class PrivCapture {
         }
     }
 
+    /** Prints the displays and their visible apps: "display\t..." lines, or "displays_error <why>". */
+    private static void printDisplays() {
+        try {
+            for (DisplayApps d : findDisplays()) err(d.row());
+            err("displays_done");
+        } catch (Throwable t) {
+            err("displays_error " + describe(t));
+        }
+    }
+
     private static String clean(String s) {
         return s == null ? "" : s.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ');
     }
@@ -439,6 +452,107 @@ public final class PrivCapture {
             int ia = Integer.parseInt(byUid.get(a.uid)[3]), ib = Integer.parseInt(byUid.get(b.uid)[3]);
             if (ia != ib) return Integer.compare(ia, ib);
             return a.label.compareToIgnoreCase(b.label);
+        });
+        return out;
+    }
+
+    // ---- displays and the running apps on each ------------------------------------------------------------
+
+    /** One display and the apps (package/activity) running on it. */
+    public static final class DisplayApps {
+        public final int id, flags, width, height;
+        /** true when the display reports EDID product info (the internal screen and real HDMI / USB-C screens). */
+        public final boolean product;
+        public final String name;
+        public final List<String> apps;
+        DisplayApps(int id, int flags, int width, int height, boolean product, String name, List<String> apps) {
+            this.id = id; this.flags = flags; this.width = width; this.height = height; this.product = product;
+            this.name = name; this.apps = apps;
+        }
+        /** Wire form: display\tid\tflags\tw\th\tproduct(0/1)\tname[\tpkg/activity|label]... */
+        public String row() {
+            StringBuilder sb = new StringBuilder("display\t").append(id).append('\t').append(flags).append('\t')
+                    .append(width).append('\t').append(height).append('\t').append(product ? "1" : "0")
+                    .append('\t').append(clean(name));
+            for (String a : apps) {
+                int bar = a.indexOf('|');
+                if (bar >= 0) {
+                    String comp = a.substring(0, bar);
+                    String label = clean(a.substring(bar + 1));
+                    sb.append('\t').append(comp).append("\t").append(label);
+                } else sb.append('\t').append(a);
+            }
+            return sb.toString();
+        }
+    }
+
+    /**
+     * All displays (internal, physical external, and virtual like OneStep / cast / extended desktop) with the top
+     * activity of every visible task on each. The task query uses the hidden IActivityTaskManager.getTasks, available
+     * from the shell/root identity this helper runs as. Sorted: default display first, then by id.
+     */
+    public static List<DisplayApps> findDisplays() throws Throwable {
+        android.content.Context ctx = systemContext();
+        if (ctx == null) throw new IllegalStateException("no system context");
+        DisplayManager dm = (DisplayManager) ctx.getSystemService(android.content.Context.DISPLAY_SERVICE);
+        if (dm == null) throw new IllegalStateException("no DisplayManager");
+        // displayId -> "pkg/activity" list (visible tasks only, in task order)
+        Map<Integer, List<String>> appsByDisplay = new HashMap<>();
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            Object binder = sm.getMethod("getService", String.class).invoke(null, "activity_task");
+            Class<?> stub = Class.forName("android.app.IActivityTaskManager$Stub");
+            Object svc = stub.getMethod("asInterface", Class.forName("android.os.IBinder")).invoke(null, binder);
+            if (svc != null) {
+                Method getTasks = svc.getClass().getMethod("getTasks", int.class, boolean.class, boolean.class, int.class);
+                @SuppressWarnings("unchecked")
+                List<Object> tasks = (List<Object>) getTasks.invoke(svc, 100, false, true, -1);
+                for (Object t : tasks) {
+                    try {
+                        // only tasks actually visible on their display: a stopped task left in history is not an app
+                        // shown there
+                        try {
+                            Object vis = t.getClass().getMethod("isVisible").invoke(t);
+                            if (Boolean.FALSE.equals(vis)) continue;
+                        } catch (Throwable ignored) {}
+                        int displayId = t.getClass().getField("displayId").getInt(t);
+                        Object top = t.getClass().getField("topActivity").get(t);
+                        if (top == null) top = t.getClass().getField("baseActivity").get(t);
+                        if (top == null) continue;
+                        // ComponentName -> "pkg/activity" (flattenToShortString gives pkg/short.Activity)
+                        String value = String.valueOf(top);
+                        int brace = value.indexOf('{'); int close = value.lastIndexOf('}');
+                        if (brace >= 0 && close > brace) value = value.substring(brace + 1, close).replace(' ', '/');
+                        else if (top instanceof android.content.ComponentName)
+                            value = ((android.content.ComponentName) top).getPackageName() + "/" + ((android.content.ComponentName) top).getClassName();
+                        List<String> list = appsByDisplay.get(displayId);
+                        if (list == null) { list = new ArrayList<>(); appsByDisplay.put(displayId, list); }
+                        String label = "";
+                        try {
+                            if (top instanceof android.content.ComponentName)
+                                label = label(null, ((android.content.ComponentName) top).getPackageName());
+                        } catch (Throwable ignored) {}
+                        String entry = value + "|" + label;
+                        if (!list.contains(entry)) list.add(entry);
+                    } catch (Throwable ignored) {}
+                }
+            }
+        } catch (Throwable ignored) {
+            // no activity service (unlikely from root/shell): displays still list without apps
+        }
+        List<DisplayApps> out = new ArrayList<>();
+        for (Display d : dm.getDisplays()) {
+            if (!d.isValid()) continue;
+            List<String> apps = appsByDisplay.get(d.getDisplayId());
+            boolean product = false;
+            try { product = d.getDeviceProductInfo() != null; } catch (Throwable ignored) {}
+            out.add(new DisplayApps(d.getDisplayId(), d.getFlags(), d.getWidth(), d.getHeight(), product,
+                    d.getName() == null ? "" : d.getName(), apps == null ? new ArrayList<String>() : apps));
+        }
+        out.sort((a, b) -> {
+            if (a.id == Display.DEFAULT_DISPLAY) return b.id == Display.DEFAULT_DISPLAY ? 0 : -1;
+            if (b.id == Display.DEFAULT_DISPLAY) return 1;
+            return Integer.compare(a.id, b.id);
         });
         return out;
     }

@@ -24,6 +24,8 @@ public class PrivCaptureService extends IPrivCapture.Stub {
     private final AtomicInteger nextToken = new AtomicInteger(1);
     private final Map<Integer, String[]> lists = new ConcurrentHashMap<>();
     private final Map<Integer, Boolean> done = new ConcurrentHashMap<>();
+    private final Map<Integer, String[]> displayLists = new ConcurrentHashMap<>();
+    private final Map<Integer, Boolean> displayDone = new ConcurrentHashMap<>();
     private volatile PrivCapture.Handle handle;
     private ParcelFileDescriptor writeEnd;
 
@@ -57,6 +59,39 @@ public class PrivCaptureService extends IPrivCapture.Stub {
     public String[] apps(int token) {
         String[] r = lists.remove(token);
         done.remove(token);
+        return r == null ? new String[0] : r;
+    }
+
+    @Override
+    public int requestDisplays() {
+        final int token = nextToken.getAndIncrement();
+        displayDone.put(token, false);
+        Thread t = new Thread(() -> {
+            try {
+                List<PrivCapture.DisplayApps> displays = PrivCapture.findDisplays();
+                String[] rows = new String[displays.size()];
+                for (int i = 0; i < rows.length; i++) rows[i] = displays.get(i).row();
+                displayLists.put(token, rows);
+            } catch (Throwable e) {
+                displayLists.put(token, new String[]{"!" + describe(e)});
+            } finally {
+                displayDone.put(token, true);
+            }
+        }, "priv-displays");
+        t.setDaemon(true);
+        t.start();
+        return token;
+    }
+
+    @Override
+    public boolean displaysDone(int token) {
+        return Boolean.TRUE.equals(displayDone.get(token));
+    }
+
+    @Override
+    public String[] displays(int token) {
+        String[] r = displayLists.remove(token);
+        displayDone.remove(token);
         return r == null ? new String[0] : r;
     }
 
