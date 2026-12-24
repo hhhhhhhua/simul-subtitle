@@ -220,6 +220,7 @@ class CaptionService : Service(), SessionHost {
             // no system move animation: otherwise a card that grows upward first shows a frame grown downward and
             // then glides back for ~200 ms, and a drag lags behind the finger. Hidden API (allowed as "unsupported",
             // test-api); if a later Android refuses it, windows just animate their moves again.
+            // (The unlock button gets the same below.)
             runCatching { WindowManager.LayoutParams::class.java.getField("privateFlags").let { f -> f.setInt(this, f.getInt(this) or PRIVATE_FLAG_NO_MOVE_ANIMATION) } }
         }
         // Where the user put the card (its top-left in the usable area). The window is derived from it on every
@@ -230,6 +231,37 @@ class CaptionService : Service(), SessionHost {
         var shownX = cardX; var shownY = cardY // where layout() last put the card (cardX / cardY clamped to the screen)
         // ≥ 0: the card keeps this bottom edge (px in the usable area) and grows upward; -1: it keeps its top edge
         var bottomY = -1
+        // Locked: the overlay window is untouchable (touches pass through to the app underneath) and this separate
+        // small button in the card's bottom-right corner is the only thing that still takes touches; tapping it
+        // unlocks (the overlay becomes touchable again). It sits in its own window so the overlay's window can be
+        // FLAG_NOT_TOUCHABLE as a whole.
+        fun dp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, ctx.resources.displayMetrics)
+        val unlockSize = dp(34f).toInt(); val unlockMargin = dp(3f).toInt()
+        val unlock = android.widget.ImageButton(ctx).apply {
+            setImageResource(R.drawable.ic_lock_open); contentDescription = "解锁位置和大小"
+            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(0xE626262B.toInt()); setStroke(dp(0.5f).toInt().coerceAtLeast(1), 0x33FFFFFF)
+            }
+            val p = dp(8f).toInt(); setPadding(p, p, p, p)
+            setOnClickListener { v.setLocked(false) }
+        }
+        val unlockLp = WindowManager.LayoutParams(
+            unlockSize, unlockSize,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            runCatching { WindowManager.LayoutParams::class.java.getField("privateFlags").let { f -> f.setInt(this, f.getInt(this) or PRIVATE_FLAG_NO_MOVE_ANIMATION) } }
+        }
+        var unlockShown = false
+        fun placeUnlock(sw: Int, sh: Int, cardH: Int) {
+            unlockLp.x = (shownX + cardW - unlockSize - unlockMargin).coerceIn(0, (sw - unlockSize).coerceAtLeast(0))
+            unlockLp.y = (shownY + cardH - unlockSize - unlockMargin).coerceIn(0, (sh - unlockSize).coerceAtLeast(0))
+            if (unlockShown && unlock.isAttachedToWindow) wm.updateViewLayout(unlock, unlockLp)
+        }
         fun layout() {
             val a = area(); val sw = a.width(); val sh = a.height()
             cardW = cardW.coerceIn((sw * Prefs.MIN_WIDTH).toInt(), sw)
@@ -257,6 +289,7 @@ class CaptionService : Service(), SessionHost {
             lp.x = left; lp.width = right - left
             lp.y = if (above) shownY - (tbH - overlap) else shownY
             if (v.isAttachedToWindow) wm.updateViewLayout(v, lp)
+            if (unlockShown) placeUnlock(sw, sh, cardH)
         }
         // rotation / resize: the caption height may not change, so re-fit explicitly from the saved width fraction
         // caption height from the saved fraction (0 = fit the text); kept within the 40 % cap by the view
@@ -314,6 +347,25 @@ class CaptionService : Service(), SessionHost {
             savePlace()
         }
         v.onStyleChanged = { prefs.setStyle(v.textSp, v.bgAlpha) }
+        v.onLockChanged = { locked ->
+            // locked: the whole overlay lets touches through; the unlock button is its own touchable window
+            lp.flags = if (locked) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                       else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+            if (v.isAttachedToWindow) wm.updateViewLayout(v, lp)
+            if (locked) {
+                val a = area(); placeUnlock(a.width(), a.height(), v.measureCardHeight(cardW).coerceAtLeast(1))
+                if (!unlockShown) {
+                    runCatching { wm.addView(unlock, unlockLp) }.onSuccess {
+                        unlockShown = true; unlockBtn = unlock
+                        logInfo("locked: overlay untouchable, unlock button shown on display $screenId")
+                    }.onFailure { logWarn("unlock button could not be shown", it) }
+                }
+            } else if (unlockShown) {
+                runCatching { wm.removeView(unlock) }
+                unlockShown = false; unlockBtn = null
+                logInfo("unlocked: overlay touchable again")
+            }
+        }
         v.onToolbarShown = { toolbarShown = it; layout() }
         v.onStop = { stopSelf() }
         v.onTogglePause = { togglePause() }
@@ -360,8 +412,13 @@ class CaptionService : Service(), SessionHost {
         onDisplayChanged = null
         relayoutCaptions = {}
         runCatching { (v.context.getSystemService(WindowManager::class.java) as WindowManager?)?.removeView(v) }
+        unlockBtn?.let { b -> runCatching { (b.context.getSystemService(WindowManager::class.java) as WindowManager?)?.removeView(b) } }
+        unlockBtn = null
         overlay = null
     }
+
+    /** The locked overlay's unlock button (its own small window), while it is shown. */
+    private var unlockBtn: android.widget.ImageButton? = null
 
     private var onDisplayChanged: (() -> Unit)? = null
     /** After new captions are set: re-places a card that keeps its bottom edge (see showOverlay). */

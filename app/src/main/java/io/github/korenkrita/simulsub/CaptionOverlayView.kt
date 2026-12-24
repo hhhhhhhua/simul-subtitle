@@ -29,7 +29,8 @@ import kotlin.math.abs
  *
  * Overlay gestures, unlocked: drag anywhere to move; a single tap shows the toolbar (font −/+, opacity −/+, mode, lock,
  * stop) together with a faint mark in each corner, and while they are shown a corner drag resizes width and height.
- * Locked: position and size are fixed and a tap only shows an unlock button in the bottom-right corner.
+ * Locked: position and size are fixed; the overlay window becomes untouchable so touches go through to the app
+ * underneath, and the host shows an unlock button in the bottom-right corner (on its own small window).
  */
 @SuppressLint("ViewConstructor", "ClickableViewAccessibility")
 class CaptionOverlayView(ctx: Context, private val interactive: Boolean) : LinearLayout(ctx) {
@@ -50,7 +51,6 @@ class CaptionOverlayView(ctx: Context, private val interactive: Boolean) : Linea
     private val stats = TextView(ctx)
     /** resize marks, one per corner: top-left, top-right, bottom-right, bottom-left */
     private val corners = List(4) { android.widget.ImageView(ctx) }
-    private val unlockBtn = ImageButton(ctx)
     private val toolbar = LinearLayout(ctx)
     private val bg = GradientDrawable().apply { cornerRadius = dp(12f) }
 
@@ -60,6 +60,8 @@ class CaptionOverlayView(ctx: Context, private val interactive: Boolean) : Linea
     private var lastLines: List<Line> = emptyList()
     private var lastStats: String? = null
     var locked = false; private set
+    /** Lock toggled: the host makes the window untouchable (FLAG_NOT_TOUCHABLE) and shows the unlock button. */
+    var onLockChanged: (Boolean) -> Unit = {}
 
     /** Overlay host callbacks (unused for the preview). */
     var onMove: (dx: Int, dy: Int) -> Unit = { _, _ -> }
@@ -252,18 +254,6 @@ class CaptionOverlayView(ctx: Context, private val interactive: Boolean) : Linea
                 val m = dp(3f).toInt(); setMargins(m, m, m, m)
             })
         }
-        // locked: a tap shows this in the bottom-right corner for a few seconds; tapping it unlocks
-        unlockBtn.apply {
-            setImageResource(R.drawable.ic_lock_open); contentDescription = "解锁位置和大小"
-            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xE626262B.toInt()); setStroke(dp(0.5f).toInt().coerceAtLeast(1), 0x33FFFFFF) }
-            val p = dp(8f).toInt(); setPadding(p, p, p, p)
-            visibility = GONE
-            setOnClickListener { setLocked(false) }
-        }
-        card.addView(unlockBtn, FrameLayout.LayoutParams(dp(34f).toInt(), dp(34f).toInt(), Gravity.BOTTOM or Gravity.END).apply {
-            val m = dp(3f).toInt(); setMargins(m, m, m, m)
-        })
         // the card keeps its own place inside the window (see placeCard), and so does the toolbar
         addView(card, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.START })
 
@@ -477,11 +467,13 @@ class CaptionOverlayView(ctx: Context, private val interactive: Boolean) : Linea
     private fun setAlphaStep(v: Float) { applyStyle(textSp, v.coerceIn(0f, 1f)); onStyleChanged() }
 
     fun setLocked(v: Boolean) {
+        if (locked == v) return
         locked = v
-        hideUnlock()
+        if (locked) hideToolbar()
         showCorners()
+        onLockChanged(v)
     }
-    private fun toggleLock() { setLocked(!locked); if (locked) hideToolbar() }
+    private fun toggleLock() { setLocked(!locked) }
     /** the resize marks go with the toolbar: shown (and draggable) only while it is open and the card is unlocked */
     private fun showCorners() {
         val on = interactive && !locked && toolbar.visibility == VISIBLE
@@ -502,13 +494,9 @@ class CaptionOverlayView(ctx: Context, private val interactive: Boolean) : Linea
         showCorners()
         onToolbarShown(false)
     }
-    private val hideUnlockRunnable = Runnable { unlockBtn.visibility = GONE }
-    private fun hideUnlock() { removeCallbacks(hideUnlockRunnable); unlockBtn.visibility = GONE }
-    private fun showUnlock() { unlockBtn.visibility = VISIBLE; removeCallbacks(hideUnlockRunnable); postDelayed(hideUnlockRunnable, 3_000) }
-
-    /** A tap on the card: the toolbar when unlocked; when locked only the unlock button. */
+    /** A tap on the card (unlocked only: locked, touches pass through): toggles the toolbar. */
     private fun tap() {
-        if (locked) { if (unlockBtn.visibility == VISIBLE) hideUnlock() else showUnlock(); return }
+        if (locked) return
         if (toolbar.visibility == VISIBLE) hideToolbar() else showToolbar()
     }
 
