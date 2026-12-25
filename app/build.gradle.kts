@@ -64,6 +64,9 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.8.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
     implementation("androidx.media3:media3-ui:1.8.0")
+    // video rotation (ScaleAndRotateTransformation) for the cast player; app/libs is gitignored like the sherpa AARs,
+    // so this 260 KB AAR is committed on its own (dl.google.com / mirrors are unreliable on some networks)
+    implementation(files("libs/media3-effect-1.8.0.aar"))
     // ExoPlayer's HTTP stack: OkHttp, with the proxy turned off for LAN cast sources (a VPN's HTTP proxy would
     // otherwise answer 502 for the phone's LAN address)
     implementation("androidx.media3:media3-datasource-okhttp:1.8.0")

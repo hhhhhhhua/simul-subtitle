@@ -213,6 +213,48 @@ class DlnaServerTest {
         } finally { cb.close() }
     }
 
+    @Test fun genaSubscribersHearStopWhenTheServerShutsDown() {
+        val events = CopyOnWriteArrayList<String>()
+        val first = CountDownLatch(1)
+        val stopped = CountDownLatch(1)
+        val cb = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        Thread {
+            while (!cb.isClosed) {
+                val s = runCatching { cb.accept() }.getOrNull() ?: break
+                s.use { sock ->
+                    val inp = sock.getInputStream()
+                    val head = ByteArrayOutputStream()
+                    var st = 0; val pat = "\r\n\r\n".toByteArray()
+                    while (st < 4) { val c = inp.read(); if (c < 0) return@use; head.write(c); if (c.toByte() == pat[st]) st++ else st = if (c.toByte() == pat[0]) 1 else 0 }
+                    val lines = head.toString(Charsets.UTF_8.name()).trimEnd('\r', '\n').split("\r\n")
+                    val len = lines.firstOrNull { it.startsWith("Content-Length:", true) }?.substringAfter(':')?.trim()?.toInt() ?: 0
+                    val b = ByteArray(len); var off = 0
+                    while (off < len) { val n = inp.read(b, off, len - off); if (n < 0) break; off += n }
+                    val seq = lines.firstOrNull { it.startsWith("SEQ:", true) }?.substringAfter(':')?.trim()?.toIntOrNull() ?: -1
+                    val text = String(b, 0, off, Charsets.UTF_8)
+                    events += "$seq|$text"
+                    if (text.contains("TransportState") && seq == 0) first.countDown()
+                    if (DlnaXml.unesc(text).contains("TransportState val=\"STOPPED\"")) stopped.countDown()
+                    sock.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".toByteArray()); sock.getOutputStream().flush()
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val sub = request("SUBSCRIBE", "/AVTransport/event", mapOf(
+                "CALLBACK" to "<http://127.0.0.1:${cb.localPort}/cb>", "NT" to "upnp:event", "TIMEOUT" to "Second-300"))
+            assertEquals(200, sub.status)
+            assertTrue("initial event", first.await(5, TimeUnit.SECONDS))
+            soap("AVTransport", "SetAVTransportURI", listOf("InstanceID" to "0", "CurrentURI" to "http://x/c.mp4", "CurrentURIMetaData" to ""))
+            soap("AVTransport", "Play", listOf("InstanceID" to "0", "Speed" to "1"))
+            assertEquals(DlnaTransportState.PLAYING, renderer.state)
+            server.stop()
+            assertTrue("stop event", stopped.await(5, TimeUnit.SECONDS))
+            val last = DlnaXml.unesc(events.last())
+            assertTrue(last.contains("TransportState val=\"STOPPED\""))
+            assertEquals("sequence numbers grow", 0, events.map { it.substringBefore('|').toInt() }.sorted().first())
+        } finally { cb.close() }
+    }
+
     @Test fun ssdpAnswersEachSearchTargetOnce() {
         val loc = "http://192.168.1.5:1234/description.xml"
         val r = SsdpResponder(device, "SimulSub/test UPnP/1.0", location = { loc })

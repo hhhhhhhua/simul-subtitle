@@ -81,8 +81,10 @@ class MainActivity : Activity() {
         prefs = Prefs(this)
         DlnaService.sync(this)
         dlnaListener = object : DlnaService.Listener {
-            override fun onCastEnabled(on: Boolean, port: Int, ip: String?) { main.post { renderDlna() } }
-            override fun onCastState(state: io.github.korenkrita.simulsub.dlna.DlnaTransportState, title: String?, uri: String?) { main.post { renderDlna() } }
+            override fun onCastEnabled(on: Boolean, port: Int, ip: String?) { main.post { renderDlna(); updateMiniIcon() } }
+            override fun onCastState(state: io.github.korenkrita.simulsub.dlna.DlnaTransportState, title: String?, uri: String?) {
+                main.post { renderDlna(); updateMiniIcon() }
+            }
         }
         DlnaService.addListener(dlnaListener!!)
 
@@ -473,6 +475,7 @@ class MainActivity : Activity() {
         renderTranscripts()
         renderLogs()
         renderDlna()
+        updateMiniIcon()
         render()
         if (inSettings) refreshScreens()
         main.post(ticker)
@@ -497,6 +500,8 @@ class MainActivity : Activity() {
         PrivCaptureClient.onPermissionResult = null
         dlnaListener?.let { DlnaService.removeListener(it) }
         dlnaListener = null
+        miniIcon?.let { v -> runCatching { (v.parent as? android.view.ViewGroup)?.removeView(v) } }
+        miniIcon = null; miniLp = null
         if (isFinishing) PrivCaptureClient.unbind()
         super.onDestroy()
     }
@@ -1343,6 +1348,88 @@ class MainActivity : Activity() {
     private var dlnaListener: DlnaService.Listener? = null
     /** When 投屏接收 was last turned on in this page; 0 = the page has not touched it (a service still starting is normal). */
     private var dlnaStartAt = 0L
+
+    /** The floating icon on top of this page while a cast is minimized (paused): tap restores the player window,
+     *  long press pauses / resumes, dragging moves it up and down the left edge. */
+    private var miniIcon: android.widget.ImageButton? = null
+    private var miniLp: FrameLayout.LayoutParams? = null
+
+    /** Main thread. Shows the icon when the service is minimized, hides it otherwise, and keeps its pause/play mark. */
+    private fun updateMiniIcon() {
+        val mini = DlnaService.isMini() && DlnaService.currentEnabled && DlnaService.currentTitle != null
+        val existing = miniIcon
+        if (!mini) {
+            existing?.let { v ->
+                runCatching { (v.parent as? android.view.ViewGroup)?.removeView(v) }
+                miniIcon = null; miniLp = null
+            }
+            return
+        }
+        if (existing == null) {
+            val dp = resources.displayMetrics.density
+            fun dp(v: Float) = (v * dp).toInt()
+            val size = dp(48f)
+            val v = android.widget.ImageButton(this).apply {
+                scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0xE626262B.toInt()); setStroke(dp(0.5f).coerceAtLeast(1), 0x33FFFFFF)
+                }
+                val p = dp(11f); setPadding(p, p, p, p)
+                elevation = dp(4f).toFloat()
+            }
+            val lp = FrameLayout.LayoutParams(size, size, Gravity.TOP or Gravity.START).apply {
+                leftMargin = dp(4f)
+                topMargin = (resources.displayMetrics.heightPixels * 0.42f).toInt()
+            }
+            val slop = android.view.ViewConfiguration.get(this).scaledTouchSlop
+            var downRawY = 0f; var startY = 0f; var moved = false; var longFired = false
+            val longPress = Runnable {
+                if (!moved) {
+                    longFired = true
+                    DlnaService.togglePlayFromMini()
+                    val playing = DlnaService.currentState == io.github.korenkrita.simulsub.dlna.DlnaTransportState.PLAYING
+                    Toast.makeText(this, if (playing) "继续播放" else "已暂停", Toast.LENGTH_SHORT).show()
+                    updateMiniIcon()
+                }
+            }
+            v.setOnTouchListener { view, e ->
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downRawY = e.rawY; startY = lp.topMargin.toFloat(); moved = false; longFired = false
+                        main.postDelayed(longPress, android.view.ViewConfiguration.getLongPressTimeout().toLong())
+                        view.isPressed = true; true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val dy = e.rawY - downRawY
+                        if (!moved && kotlin.math.abs(dy) > slop) { moved = true; main.removeCallbacks(longPress) }
+                        if (moved) {
+                            val maxY = (resources.displayMetrics.heightPixels - lp.height).coerceAtLeast(0)
+                            lp.topMargin = (startY + dy).toInt().coerceIn(0, maxY)
+                            view.requestLayout()
+                        }
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        main.removeCallbacks(longPress); view.isPressed = false
+                        if (!moved && !longFired && e.actionMasked == android.view.MotionEvent.ACTION_UP) {
+                            updateMiniIcon()
+                            DlnaService.restoreFromMini()
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+            addContentView(v, lp)
+            miniIcon = v; miniLp = lp
+        }
+        val playing = DlnaService.currentState == io.github.korenkrita.simulsub.dlna.DlnaTransportState.PLAYING
+        miniIcon?.apply {
+            setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+            contentDescription = if (playing) "投屏已小化，点按还原播放窗口，长按暂停" else "投屏已暂停并小化，点按还原播放窗口，长按继续播放"
+        }
+    }
 
     /** 设置 › 记录 › 投屏接收（DLNA）: the switch and what the receiver is doing now. */
     private fun renderDlna() {

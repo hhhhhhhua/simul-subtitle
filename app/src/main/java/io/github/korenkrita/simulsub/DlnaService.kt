@@ -4,26 +4,17 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.ActivityOptions
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.wifi.WifiManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.provider.Settings
-import android.view.Gravity
-import android.view.MotionEvent
-import android.view.View
-import android.view.ViewConfiguration
-import android.view.WindowManager
-import android.widget.ImageButton
-import android.widget.Toast
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -55,9 +46,6 @@ class DlnaService : Service(), DlnaRenderer {
         fun onCastState(state: DlnaTransportState, title: String?, uri: String?) {}
         fun onCastEnabled(on: Boolean, port: Int, ip: String?) {}
     }
-    private val updaters = java.util.concurrent.CopyOnWriteArrayList<Listener>()
-    fun addListener(l: Listener) { updaters += l }
-    fun removeListener(l: Listener) { updaters -= l }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -125,7 +113,7 @@ class DlnaService : Service(), DlnaRenderer {
         runCatching { multicastLock?.release() }; multicastLock = null
         runCatching { networkCallback?.let { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(it) } }
         networkCallback = null
-        removeMini()
+        miniActive = false
         running = false
         instance = null
         currentPlayer = null
@@ -191,113 +179,70 @@ class DlnaService : Service(), DlnaRenderer {
     /** Main thread only (player callbacks and state posts): reads the player and tells the UI. */
     private fun notifyCast() {
         val st = stateOf(player)
+        if (castTitle == null) miniActive = false
         currentState = st; currentTitle = castTitle; currentUri = castUri
-        if (castTitle == null) removeMini() else updateMini()
         runCatching { getSystemService(NotificationManager::class.java).notify(2, notification()) }
         updaters.forEach { it.onCastState(st, castTitle, castUri) }
     }
 
-    // ---- minimized: a floating icon at the left edge of the screen, tap to restore, long press pause/play -----
+    // ---- minimized: paused, with the app's own floating icon on the left edge of its screen ----------------
+    // The icon is a view the app itself draws (MainActivity / DlnaPlayerActivity), not a system overlay: it appears
+    // on the same screen as the app and needs no 悬浮窗 window. The service only remembers the state and tells the UI.
 
-    private var mini: ImageButton? = null
-    private var miniLp: WindowManager.LayoutParams? = null
-    private var miniShown = false
+    @Volatile var miniActive = false; private set
+    @Volatile var miniDisplayId = 0; private set
+    /** 画面旋转（0/90/180/270，顺时针）：由播放窗口的旋转按钮设置，小化再还原保持，新投屏归零 */
+    @Volatile var videoRotation = 0; private set
 
-    /**
-     * Hides the player window and shows the floating icon (main thread). False when the overlay permission is
-     * missing or the service is not running.
-     */
-    fun enterMini(): Boolean {
+    /** Main thread: apply [degrees] (mod 360) to the player's video effects and remember it for the next window. */
+    fun setVideoRotation(degrees: Int) {
+        videoRotation = ((degrees % 360) + 360) % 360
+        applyVideoRotation()
+    }
+
+    private fun applyVideoRotation() {
+        val p = player ?: return
+        val d = videoRotation
+        val effects = if (d == 0) emptyList() else listOf(
+            androidx.media3.effect.ScaleAndRotateTransformation.Builder().setRotationDegrees(d.toFloat()).build()
+        )
+        runCatching { p.setVideoEffects(effects) }
+    }
+
+    /** Main thread: enters the minimized state — pauses playback and tells the app's screens to show the icon. */
+    fun enterMini(displayId: Int = 0): Boolean {
         if (server == null || !Prefs(this).dlnaOn) return false
-        if (!Settings.canDrawOverlays(this)) return false
-        if (miniShown) return true
-        val wm = getSystemService(WindowManager::class.java) ?: return false
-        val d = resources.displayMetrics
-        fun dp(v: Float) = (v * d.density).toInt()
-        val size = dp(48f)
-        val v = ImageButton(this).apply {
-            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xE626262B.toInt()); setStroke(dp(0.5f).coerceAtLeast(1), 0x33FFFFFF)
-            }
-            val p = dp(11f); setPadding(p, p, p, p)
-            elevation = dp(4f).toFloat()
-        }
-        val lp = WindowManager.LayoutParams(
-            size, size, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(4f)
-            y = (d.heightPixels * 0.42f).toInt()
-        }
-        // touch: vertical drag along the edge, tap restores the window, long press pauses/plays
-        val slop = ViewConfiguration.get(this).scaledTouchSlop
-        var downRawY = 0f; var startY = 0f; var moved = false; var longFired = false
-        val longPress = Runnable {
-            if (!moved) {
-                longFired = true
-                val p = player ?: return@Runnable
-                if (p.isPlaying) p.pause() else p.play()
-                notifyCast()
-                Toast.makeText(this, if (p.isPlaying) "继续播放" else "已暂停", Toast.LENGTH_SHORT).show()
-            }
-        }
-        v.setOnTouchListener { view, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downRawY = e.rawY; startY = lp.y.toFloat(); moved = false; longFired = false
-                    main.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
-                    view.isPressed = true; true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dy = e.rawY - downRawY
-                    if (!moved && kotlin.math.abs(dy) > slop) { moved = true; main.removeCallbacks(longPress) }
-                    if (moved) {
-                        lp.y = (startY + dy).toInt().coerceIn(0, (d.heightPixels - lp.height).coerceAtLeast(0))
-                        runCatching { wm.updateViewLayout(view, lp) }
-                    }
-                    true
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    main.removeCallbacks(longPress); view.isPressed = false
-                    if (!moved && !longFired && e.actionMasked == MotionEvent.ACTION_UP) restoreFromMini()
-                    true
-                }
-                else -> false
-            }
-        }
-        runCatching { wm.addView(v, lp) }.onFailure { return false }
-        mini = v; miniLp = lp; miniShown = true
-        updateMini()
-        runCatching { getSystemService(NotificationManager::class.java).notify(2, notification()) }
+        if (miniActive) return true
+        player?.pause()
+        miniActive = true
+        miniDisplayId = displayId
+        notifyCast()
         return true
     }
 
-    /** Main thread: removes the floating icon (the player window is back, or the cast is gone). */
-    fun removeMini() {
-        if (!miniShown) return
-        miniShown = false
-        val v = mini; mini = null; miniLp = null
-        if (v != null) runCatching { getSystemService(WindowManager::class.java)?.removeView(v) }
-        runCatching { getSystemService(NotificationManager::class.java).notify(2, notification()) }
+    /** Main thread: the player window is showing again (or the cast is gone): the floating icon goes away. */
+    fun clearMini() {
+        if (!miniActive) return
+        miniActive = false
+        notifyCast()
     }
 
-    private fun updateMini() {
-        val v = mini ?: return
-        val playing = currentState == DlnaTransportState.PLAYING
-        v.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
-        v.contentDescription = if (playing) "正在播放，点按还原播放窗口，长按暂停" else "已暂停，点按还原播放窗口，长按继续播放"
-    }
-
-    private fun restoreFromMini() {
-        removeMini()
+    /** Main thread: tap on the floating icon restores the full-screen player window. */
+    fun restoreFromMini() {
+        val displayId = miniDisplayId
+        miniActive = false
         runCatching {
+            val opts = ActivityOptions.makeBasic().setLaunchDisplayId(displayId)
             startActivity(Intent(this, DlnaPlayerActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP), opts.toBundle())
         }
+    }
+
+    /** Main thread: long press on the icon toggles playback (paused -> play, playing -> pause). */
+    fun togglePlayFromMini() {
+        val p = player ?: return
+        if (p.isPlaying) p.pause() else p.play()
+        notifyCast()
     }
 
     private fun log(m: String) { android.util.Log.i(TAG, m) }
@@ -311,10 +256,12 @@ class DlnaService : Service(), DlnaRenderer {
         castUri = uri
         main.post {
             val p = player ?: return@post
+            videoRotation = 0
             p.setMediaItem(MediaItem.fromUri(uri))
             p.prepare()
+            applyVideoRotation()
             // open the player window when a cast arrives (the user is probably looking at another app)
-            removeMini()
+            miniActive = false
             startActivity(Intent(this@DlnaService, DlnaPlayerActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             notifyCast()
         }
@@ -385,9 +332,9 @@ class DlnaService : Service(), DlnaRenderer {
         return Notification.Builder(this, "dlna")
             .setSmallIcon(R.drawable.ic_stat_caption)
             .setColor(getColor(R.color.brand))
-            .setContentTitle(if (playing) (if (miniShown) "同传字幕：投屏播放中（已小化）" else "同传字幕：正在投屏播放") else "同传字幕：正在接收投屏")
+            .setContentTitle(if (playing) (if (miniActive) "同传字幕：投屏已小化" else "同传字幕：正在投屏播放") else "同传字幕：正在接收投屏")
             .setContentText(
-                if (playing && miniShown) "点屏幕左侧的悬浮图标还原播放窗口（长按悬浮图标暂停 / 继续）"
+                if (playing && miniActive) "已暂停。点左侧悬浮图标还原播放窗口，长按图标继续播放"
                 else if (playing) "正在播放：${castTitle}（点这里打开播放窗口）"
                 else if (ip != null) "在手机或电脑的「投屏」里选择这台设备（$ip:${server?.port ?: 0}）"
                 else "连接 Wi-Fi 后，在手机或电脑的「投屏」里选择这台设备"
@@ -413,12 +360,22 @@ class DlnaService : Service(), DlnaRenderer {
         @Volatile var currentPort = 0; private set
         @Volatile var currentIp: String? = null; private set
 
-        fun addListener(l: Listener) { instance?.addListener(l) }
-        fun removeListener(l: Listener) { instance?.removeListener(l) }
+        /** The listener list lives with the class, not the running service: a page may register before the service
+         *  starts (or after it died) and still hears the next change. Main thread. */
+        private val updaters = java.util.concurrent.CopyOnWriteArrayList<Listener>()
+        fun addListener(l: Listener) { updaters += l }
+        fun removeListener(l: Listener) { updaters -= l }
         /** Main thread: hides the player window into the floating icon; false when it cannot. */
-        fun enterMini(): Boolean = instance?.enterMini() ?: false
-        /** Main thread: the player window is showing (or the cast ended): remove the floating icon. */
-        fun clearMini() { instance?.removeMini() }
+        fun enterMini(displayId: Int = 0): Boolean = instance?.enterMini(displayId) ?: false
+        /** Main thread: the player window is showing (or the cast ended): the floating icon goes away. */
+        fun clearMini() { instance?.clearMini() }
+        fun restoreFromMini() { instance?.restoreFromMini() }
+        fun togglePlayFromMini() { instance?.togglePlayFromMini() }
+        fun isMini(): Boolean = instance?.miniActive ?: false
+        fun miniDisplay(): Int = instance?.miniDisplayId ?: 0
+        /** 当前画面旋转角度（顺时针，0/90/180/270）；播放窗口还原时沿用 */
+        val rotation: Int get() = instance?.videoRotation ?: 0
+        fun rotateVideo(degrees: Int) { instance?.setVideoRotation(degrees) }
         /** Turns the receiver on or off to match the saved setting (called on the main thread). */
         fun sync(ctx: Context) {
             if (Prefs(ctx).dlnaOn) start(ctx) else stop(ctx)

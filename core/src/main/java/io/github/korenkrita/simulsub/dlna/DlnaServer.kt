@@ -12,6 +12,7 @@ import java.net.Socket
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -53,6 +54,8 @@ class DlnaServer(
     @Volatile private var currentUriMeta: String = ""
     @Volatile private var lastAvtEvent: String? = null
     @Volatile private var lastRcsEvent: String? = null
+    /** State reported while shutting down (the player may already be gone); null = ask the renderer. */
+    @Volatile private var forcedState: DlnaTransportState? = null
 
     private class Subscription(
         val sid: String, val service: String, val callback: String,
@@ -68,6 +71,7 @@ class DlnaServer(
      */
     fun start(preferredPort: Int = 0): Int {
         if (running) return port
+        forcedState = null
         val ss = try {
             tryBind(preferredPort)
         } catch (e: IOException) {
@@ -99,16 +103,44 @@ class DlnaServer(
         return port
     }
 
-    /** Stops serving, tells control points the device is gone (ssdp:byebye) and closes every socket. */
+    /** Stops serving, tells subscribed control points playback stopped (GENA LastChange) and the device is gone
+     *  (ssdp:byebye), then closes every socket. */
     fun stop() {
         if (!running) return
         running = false
+        runCatching { publishFinalStop() }
         runCatching { ssdp?.stop() }; ssdp = null; ssdpRunning = false
         runCatching { socket?.close() }; socket = null
         runCatching { ticker?.shutdownNow() }; ticker = null
         runCatching { workers?.shutdownNow() }; workers = null
         runCatching { notifyPool?.shutdownNow() }; notifyPool = null
         subs.clear()
+    }
+
+    /** Tells AVTransport subscribers the transport has stopped before the receiver goes away: casting clients
+     *  otherwise keep showing "casting" until they time out. Best effort: gives the notifications a short moment
+     *  to leave, but never holds the shutdown for long when a control point is unreachable. */
+    private fun publishFinalStop() {
+        // nothing was playing: the last event already said NO_MEDIA_PRESENT, no need to invent a STOPPED state
+        if (renderer.transportState() == DlnaTransportState.NO_MEDIA_PRESENT) return
+        forcedState = DlnaTransportState.STOPPED
+        val body: String
+        synchronized(lock) {
+            val x = avtEventXml()
+            lastAvtEvent = x
+            body = eventBody("AVTransport", x)
+        }
+        val targets = subs.values.filter { it.service == "AVTransport" }
+        if (targets.isEmpty()) return
+        // send from dedicated threads, not the notify pool: an earlier slow notification must not delay this one
+        val done = CountDownLatch(targets.size)
+        for (sub in targets) {
+            runCatching {
+                Thread({ runCatching { sendNotify(sub, body, initial = false) }; done.countDown() }, "dlna-final-event")
+                    .apply { isDaemon = true; start() }
+            }
+        }
+        runCatching { done.await(800, TimeUnit.MILLISECONDS) }
     }
 
     private fun tryBind(p: Int): ServerSocket {
@@ -433,7 +465,7 @@ class DlnaServer(
     // ---- GENA events ----------------------------------------------------------------------------------------
 
     private fun avtEventXml(): String {
-        val st = renderer.transportState()
+        val st = forcedState ?: renderer.transportState()
         val dur = formatUpnpTime(renderer.durationMs())
         val uri = currentUri ?: ""
         val meta = currentUriMeta

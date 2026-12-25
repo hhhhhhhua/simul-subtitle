@@ -3,7 +3,6 @@ package io.github.korenkrita.simulsub
 import android.app.Activity
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -63,15 +62,41 @@ class DlnaPlayerActivity : Activity(), DlnaService.Listener {
         root.addView(mini, FrameLayout.LayoutParams((dp * 40f).toInt(), (dp * 40f).toInt(), Gravity.TOP or Gravity.END).apply {
             topMargin = (dp * 16f).toInt(); marginEnd = (dp * 12f).toInt()
         })
+        // 视频旋转: each tap turns the picture 90° clockwise (0 → 90 → 180 → 270), shown next to the minimize button
+        val rotate = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_rotate)
+            contentDescription = "旋转视频画面（每次 90°）"
+            scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0xB326262B.toInt()); setStroke((dp * 0.5f).toInt().coerceAtLeast(1), 0x33FFFFFF)
+            }
+            val p = (dp * 8f).toInt(); setPadding(p, p, p, p)
+            setOnClickListener { rotateVideo(90) }
+        }
+        root.addView(rotate, FrameLayout.LayoutParams((dp * 40f).toInt(), (dp * 40f).toInt(), Gravity.TOP or Gravity.END).apply {
+            topMargin = (dp * 16f).toInt(); marginEnd = (dp * 64f).toInt()
+        })
         setContentView(root)
         DlnaService.currentPlayer?.let { pv.player = it }
         render(DlnaService.currentEnabled, DlnaService.currentState, DlnaService.currentTitle)
     }
 
+    /** The picture rotation is kept in the service: 90° clockwise per tap, kept across minimize / restore, reset for
+     *  a new cast. Only the displayed picture changes; the cast state the control point sees is unaffected. */
+    private fun rotateVideo(delta: Int) {
+        val next = (DlnaService.rotation + delta) % 360
+        DlnaService.rotateVideo(next)
+        Toast.makeText(this, "画面已旋转 $next°", Toast.LENGTH_SHORT).show()
+    }
+
+    /** The display this window is on (the main app's display when it is on a secondary screen). */
+    private fun currentDisplayId(): Int = runCatching { window.decorView.display?.displayId }.getOrNull() ?: 0
+
     /** Back on a live cast minimizes to the floating icon instead of ending the window outright. */
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
-        if (DlnaService.currentEnabled && DlnaService.currentTitle != null && Settings.canDrawOverlays(this) && DlnaService.enterMini()) {
+        if (DlnaService.currentEnabled && DlnaService.currentTitle != null && DlnaService.enterMini(currentDisplayId())) {
             playerView?.player = null
             finish()
             return
@@ -79,12 +104,9 @@ class DlnaPlayerActivity : Activity(), DlnaService.Listener {
         @Suppress("DEPRECATION") super.onBackPressed()
     }
 
-    /** Hides this window and leaves playback to the service; a floating icon at the left edge restores it. */
+    /** Hides this window, pauses playback, and returns to the app (its page shows the floating icon to restore). */
     private fun minimize() {
-        if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(this, "需要悬浮窗权限才能小化", Toast.LENGTH_SHORT).show(); return
-        }
-        if (DlnaService.enterMini()) {
+        if (DlnaService.enterMini(currentDisplayId())) {
             playerView?.player = null
             finish()
         } else {
