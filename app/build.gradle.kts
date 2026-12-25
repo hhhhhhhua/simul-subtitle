@@ -60,6 +60,13 @@ dependencies {
     // Shizuku / Sui: the privileged capture user service (PrivCaptureService) runs under shell/root through it
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    // DLNA cast receiver (MediaRenderer): Media3 ExoPlayer plays the cast video / audio
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
+    // ExoPlayer's HTTP stack: OkHttp, with the proxy turned off for LAN cast sources (a VPN's HTTP proxy would
+    // otherwise answer 502 for the phone's LAN address)
+    implementation("androidx.media3:media3-datasource-okhttp:1.8.0")
     testImplementation("junit:junit:4.13.2")
     // org.json is part of Android but stubbed out in local unit tests; the reference implementation stands in
     testImplementation("org.json:json:20240303")

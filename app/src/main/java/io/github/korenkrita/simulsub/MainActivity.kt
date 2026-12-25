@@ -79,6 +79,12 @@ class MainActivity : Activity() {
             v.setPadding(0, insets.systemWindowInsetTop, 0, insets.systemWindowInsetBottom); insets
         }
         prefs = Prefs(this)
+        DlnaService.sync(this)
+        dlnaListener = object : DlnaService.Listener {
+            override fun onCastEnabled(on: Boolean, port: Int, ip: String?) { main.post { renderDlna() } }
+            override fun onCastState(state: io.github.korenkrita.simulsub.dlna.DlnaTransportState, title: String?, uri: String?) { main.post { renderDlna() } }
+        }
+        DlnaService.addListener(dlnaListener!!)
 
         statusDot = findViewById(R.id.statusDot)
         statusTitle = findViewById(R.id.statusTitle)
@@ -146,6 +152,7 @@ class MainActivity : Activity() {
         TABS.forEachIndexed { n, (id, _) -> findViewById<View>(id).visibility = if (n == i && !inSize) View.VISIBLE else View.GONE }
         findViewById<android.widget.ScrollView>(R.id.scroll).scrollTo(0, 0)
         if (TABS[i].first == R.id.tabCaption && inSettings) findViewById<View>(R.id.previewStage).post { loadStyle() }
+        if (TABS[i].first == R.id.tabRecords) renderDlna()
     }
 
     /** The size page replaces the categories and the 字幕 list; back returns to them. */
@@ -465,6 +472,7 @@ class MainActivity : Activity() {
         renderPermissions()
         renderTranscripts()
         renderLogs()
+        renderDlna()
         render()
         if (inSettings) refreshScreens()
         main.post(ticker)
@@ -487,6 +495,8 @@ class MainActivity : Activity() {
         screensListener?.let { getSystemService(android.hardware.display.DisplayManager::class.java)?.unregisterDisplayListener(it) }
         screensListener = null
         PrivCaptureClient.onPermissionResult = null
+        dlnaListener?.let { DlnaService.removeListener(it) }
+        dlnaListener = null
         if (isFinishing) PrivCaptureClient.unbind()
         super.onDestroy()
     }
@@ -1329,6 +1339,47 @@ class MainActivity : Activity() {
     }
 
     // ---- transcripts ---------------------------------------------------------------------------------------
+
+    private var dlnaListener: DlnaService.Listener? = null
+    /** When 投屏接收 was last turned on in this page; 0 = the page has not touched it (a service still starting is normal). */
+    private var dlnaStartAt = 0L
+
+    /** 设置 › 记录 › 投屏接收（DLNA）: the switch and what the receiver is doing now. */
+    private fun renderDlna() {
+        val box = findViewById<LinearLayout>(R.id.dlnaList) ?: return
+        box.removeAllViews()
+        switchRow(box, "接收投屏（DLNA）", "打开后，同一 Wi-Fi 下的手机或电脑可以「投屏」到这台设备，用内置的 ExoPlayer 播放。只接受局域网内的投屏，关闭后完全停止服务。默认关闭。",
+            prefs.dlnaOn) {
+            prefs.dlnaOn = it
+            dlnaStartAt = if (it) System.currentTimeMillis() else 0L
+            if (it) DlnaService.start(this) else DlnaService.stop(this)
+            main.postDelayed({ renderDlna() }, 500)
+        }
+        if (!prefs.dlnaOn) return
+        val dp = resources.displayMetrics.density
+        val ip = DlnaService.currentIp
+        val port = DlnaService.currentPort
+        val state = when {
+            !DlnaService.running -> "正在启动…"
+            ip == null -> "服务已启动，但没连上 Wi-Fi / 局域网；连接后重新打开这个页面"
+            else -> "等待投屏：在手机或电脑的「投屏」里选择「同传字幕（${android.os.Build.MODEL}）」（$ip:$port）"
+        }
+        val playing = DlnaService.currentTitle
+        val text = if (DlnaService.running && playing != null) "正在播放：$playing" else state
+        box.addView(TextView(this).apply {
+            this.text = text; textSize = 13.5f; setTextColor(getColor(R.color.text2))
+            setLineSpacing(2 * dp, 1f)
+            setPadding(0, (2 * dp).toInt(), 0, (8 * dp).toInt())
+        })
+        // the service may have died (the system or another app's foreground start killed it): offer a restart.
+        // Once the process is alive the service is up quickly; only a started-and-gone state is a failure.
+        if (!DlnaService.running && dlnaStartAt > 0 && System.currentTimeMillis() - dlnaStartAt > 2500) {
+            box.addView(pillButton("重新启动接收服务") {
+                DlnaService.start(this@MainActivity)
+                main.postDelayed({ renderDlna() }, 600)
+            })
+        }
+    }
 
     private fun renderTranscripts() {
         val box = findViewById<LinearLayout>(R.id.transcriptList)

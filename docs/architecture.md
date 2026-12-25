@@ -64,6 +64,17 @@
 | `MainActivity.kt` | 首页与设置页界面 |
 | `Prefs.kt` | 设置持久化与 Android Keystore 密钥加密 |
 | `AppUpdater.kt` | GitHub Release 自动检查更新、多代理源回退下载、SHA-256 与同签名证书校验 |
+| `DlnaService.kt` | DLNA 投屏接收（UPnP MediaRenderer）前台服务：组播锁与网络回调、Media3 ExoPlayer 播放、通知栏「停止投屏接收」 |
+| `DlnaPlayerActivity.kt` | 收到投屏时自动打开的全屏播放窗口（Media3 `PlayerView` 与自带控件） |
+
+跨平台核心的 `dlna/` 包（手机端使用，桌面端未接入）：
+
+| 文件 | 职责 |
+|---|---|
+| `dlna/Dlna.kt` | 协议常量、设备描述、`DlnaRenderer` 播放器接口、UPnP 时间格式、LAN 地址判定（`DlnaNet`） |
+| `dlna/DlnaXml.kt` | 设备描述 / SOAP / DIDL-Lite XML 生成与解析 |
+| `dlna/SsdpResponder.kt` | SSDP 发现：监听 1900 组播应答 `M-SEARCH`，定时 `ssdp:alive` 与退出 `ssdp:byebye` |
+| `dlna/DlnaServer.kt` | HTTP 服务（设备描述、SCPD、AVTransport / RenderingControl / ConnectionManager 的 SOAP 控制、GENA `LastChange` 事件订阅） |
 
 ### 3. 桌面客户端（`desktop/` 与 `tools/`）
 

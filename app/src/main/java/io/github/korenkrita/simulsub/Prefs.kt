@@ -138,6 +138,19 @@ class Prefs(ctx: Context) : SessionPrefs {
     override var keepTranscript: Boolean
         get() = sp.getBoolean("keepTranscript", false)
         set(v) = sp.edit().putBoolean("keepTranscript", v).apply()
+
+    /** Offer this device as a DLNA cast receiver (DMR) on the local network. Off by default. */
+    var dlnaOn: Boolean
+        get() = sp.getBoolean("dlnaOn", false)
+        set(v) = sp.edit().putBoolean("dlnaOn", v).apply()
+    /** The receiver's stable UPnP UUID (control points remember the device by it); null until the first start. */
+    var dlnaUuid: String?
+        get() = sp.getString("dlnaUuid", null)
+        set(v) = sp.edit().putString("dlnaUuid", v).apply()
+    /** The HTTP port the receiver last bound; 0 = pick a free port on the next start. */
+    var dlnaPort: Int
+        get() = sp.getInt("dlnaPort", 0)
+        set(v) = sp.edit().putInt("dlnaPort", v).apply()
     /** Give the translator the last finished sentences as context (on by default). */
     override var contextOn: Boolean
         get() = sp.getBoolean("contextOn", true)
