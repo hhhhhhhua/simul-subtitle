@@ -108,6 +108,23 @@ class DlnaServerTest {
         assertEquals(404, request("GET", "/nope/scpd.xml").status)
     }
 
+    @Test fun scpdArgumentsUseUpnpDirectionsAndStateVariables() {
+        // UPnP SCPD: <direction> is in/out, <relatedStateVariable> names the state variable (Platinum/CP clients
+        // reject the SCPD otherwise, e.g. "Invalid argument for action SetAVTransportURI")
+        for (s in listOf("AVTransport", "RenderingControl", "ConnectionManager")) {
+            val body = request("GET", "/$s/scpd.xml").body
+            val args = Regex("<argument>([\\s\\S]*?)</argument>").findAll(body).map { it.groupValues[1] }.toList()
+            assertTrue(args.isNotEmpty())
+            for (a in args) {
+                val dir = Regex("<direction>([^<]*)</direction>").find(a)?.groupValues?.get(1)
+                val rel = Regex("<relatedStateVariable>([^<]*)</relatedStateVariable>").find(a)?.groupValues?.get(1)
+                assertTrue("bad direction in $s: $a", dir == "in" || dir == "out")
+                assertTrue("missing relatedStateVariable in $s: $a", !rel.isNullOrBlank())
+                assertTrue("unknown state variable $rel in $s", body.contains("<name>$rel</name>"))
+            }
+        }
+    }
+
     @Test fun avTransportControlsThePlayer() {
         assertEquals("NO_MEDIA_PRESENT", valOf(soap("AVTransport", "GetTransportInfo", listOf("InstanceID" to "0")).body, "CurrentTransportState"))
         val meta = DlnaXml.didl("测试视频", "http://192.168.1.2/a.mp4")

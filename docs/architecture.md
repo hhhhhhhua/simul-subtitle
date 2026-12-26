@@ -65,7 +65,18 @@
 | `Prefs.kt` | 设置持久化与 Android Keystore 密钥加密 |
 | `AppUpdater.kt` | GitHub Release 自动检查更新、多代理源回退下载、SHA-256 与同签名证书校验 |
 | `DlnaService.kt` | DLNA 投屏接收（UPnP MediaRenderer）前台服务：组播锁与网络回调、Media3 ExoPlayer 播放、通知栏「停止投屏接收」 |
-| `DlnaPlayerActivity.kt` | 收到投屏时自动打开的全屏播放窗口（Media3 `PlayerView` 与自带控件） |
+| `DlnaPlayerActivity.kt` | 收到投屏时自动打开的全屏播放窗口（Media3 `PlayerView` 与自带控件），底部居中显示预处理好的字幕；进度条上用红色标记显示已处理完的范围；右上角有「预处理字幕」开关（与设置里的开关同步，立即生效并保存） |
+| `CastSubtitles.kt`（app） | 投屏字幕预处理引擎：按 `并行处理数` 启动多个工作线程，各自按 `CastSubtitlePlanner` 取待处理范围，解码音频、VAD 分句、识别、翻译，把带时间的 `CastCue` 交回规划器；范围末尾没说完的句子继续解码到句末（`actualEndMs`），结果由规划器合并去重 |
+| `CastMediaCache.kt` / `CastPrefetcher.kt`（app） | 投屏媒体的磁盘缓存（Media3 `SimpleCache`，LRU）：预取线程把播放位置之后最多 `CastSubtitlePlanner.aheadMs`（设置里的「提前处理」，30–600 秒，默认 120 秒）的 HLS 分片 / 渐进式媒体缓存起来，解码器只读缓存，保证预处理随时有数据可解 |
+| `CastAudioDecoder.kt` | 把投屏音源（渐进式文件或 HLS 分片）解码为 16 kHz 单声道 PCM（MediaCodec） |
+| `CastSource.kt` | 投屏音源抽象：渐进式、HLS 点播分片、HLS 直播分片归档（随播放器时间线刷新） |
+| `LanHttp.kt` | 投屏媒体/分片请求的 OkHttp 客户端（局域网地址绕过系统代理） |
+
+跨平台核心（`:core`）里的投屏相关纯 Java/Kotlin 代码：
+
+| 文件 | 职责 |
+|---|---|
+| `CastSubtitles.kt` | `CastSubtitlePlanner`：规划投屏字幕的预处理（开始先处理 `preprocessMs` + 一个块再播放、跳转到未处理位置先处理 `preprocessMs` 再播放、之后提前最多 `aheadMs`（默认 120 秒，可设 30–600 秒）、已处理范围不重复处理、直播按到达进度等待、`bypass` 预处理关闭时不做门控也不出范围、播放门控与当前应显示的字幕行） |
 
 跨平台核心的 `dlna/` 包（手机端使用，桌面端未接入）：
 

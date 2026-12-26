@@ -107,6 +107,14 @@ class Segmenter(
     private var maxMs = maxUtteranceMs
     private var hardMaxMs = if (hintWaitMs > 0) 2 * maxUtteranceMs else maxUtteranceMs
 
+    /** True while an utterance is open (speech started and not finalized yet); read on the audio thread. */
+    val inUtterance: Boolean get() = inSpeech
+    /**
+     * The id of the utterance that is open now (the one [AsrJob.segmentId] of its final will carry); a finalized
+     * utterance followed by a new one has a new id, so a caller can tell whether the utterance it was following ended.
+     */
+    val openSegmentId: Long get() = segmentId
+
     private fun beginUtterance() {
         val answer = judged?.invoke(segmentId) // always asked: it also fixes the segment's settings
         val on = hintWaitMs > 0 && answer != false

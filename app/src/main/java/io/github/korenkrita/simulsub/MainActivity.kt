@@ -464,8 +464,21 @@ class MainActivity : Activity() {
         (0 until g.childCount).map { g.getChildAt(it) }.firstOrNull { it.tag == want }?.let { g.check(it.id) }
     }
 
+    /** The display this screen is on now (API 30+ `display`, older `defaultDisplay`); null when not attached yet. */
+    private fun currentDisplayId(): Int? = runCatching {
+        if (Build.VERSION.SDK_INT >= 30) display?.displayId
+        else @Suppress("DEPRECATION") windowManager.defaultDisplay?.displayId
+    }.getOrNull()
+
+    /** Remembers the screen the main page is shown on: the DLNA player window opens on the same screen. */
+    private fun rememberMainDisplay() {
+        val id = currentDisplayId() ?: return
+        if (prefs.mainDisplayId != id) prefs.mainDisplayId = id
+    }
+
     override fun onResume() {
         super.onResume()
+        rememberMainDisplay()
         loadStyle() // the overlay toolbar may have changed size / opacity / mode meanwhile (no listener while paused)
         renderLang()
         renderAsrModels()
@@ -480,6 +493,17 @@ class MainActivity : Activity() {
         if (inSettings) refreshScreens()
         main.post(ticker)
         updater.resume()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // the window may have been moved to another display
+        rememberMainDisplay()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) rememberMainDisplay()
     }
 
     override fun onPause() {
@@ -1442,6 +1466,7 @@ class MainActivity : Activity() {
             if (it) DlnaService.start(this) else DlnaService.stop(this)
             main.postDelayed({ renderDlna() }, 500)
         }
+        renderDlnaSubtitleSettings(box)
         if (!prefs.dlnaOn) return
         val dp = resources.displayMetrics.density
         val ip = DlnaService.currentIp
@@ -1466,6 +1491,68 @@ class MainActivity : Activity() {
                 main.postDelayed({ renderDlna() }, 600)
             })
         }
+    }
+
+    /** 投屏视频字幕预处理设置: 预处理开关、预处理时间 8–60 秒、提前处理 30–600 秒、并行处理数（字幕外观沿用「外观」里的字幕配色、文字大小和背景浓淡）。 */
+    private fun renderDlnaSubtitleSettings(box: LinearLayout) {
+        val dp = resources.displayMetrics.density
+        box.addView(heading("视频字幕预处理", 22))
+        box.addView(hint("对投屏过来的视频先生成字幕再播放。关闭下面的开关后不再预处理，直接播放（没有投屏字幕），立即生效并在下次打开时保持。"))
+        switchRow(box, "预处理字幕", "打开时：开始投屏（或跳到没处理过的片段）时先处理「预处理时间 + 一段」的音频，处理完才开始播放；之后会提前处理后面的内容（最多「提前处理」这么多秒，并提前缓存好这段视频），保证正在播放的画面一定有字幕。已经处理过的片段跳回去不会重新处理。直播会先等这么多秒再处理并开始播放。关闭时：不处理、不等待，直接播放，没有投屏字幕。此开关立即生效。",
+            prefs.dlnaPreprocessOn) {
+            prefs.dlnaPreprocessOn = it
+            DlnaService.setPreprocessOn(it)
+        }
+        val preLabel = label("", 12)
+        val preSlider = com.google.android.material.slider.Slider(this).apply {
+            valueFrom = CastSubtitlePlanner.MIN_PREPROCESS_SEC.toFloat()
+            valueTo = CastSubtitlePlanner.MAX_PREPROCESS_SEC.toFloat()
+            stepSize = 1f; isTickVisible = false
+            value = prefs.dlnaPreSec.toFloat()
+        }
+        fun showPre() { preLabel.text = "预处理时间  ${prefs.dlnaPreSec} 秒" }
+        showPre()
+        box.addView(preLabel); box.addView(preSlider)
+        preSlider.addOnChangeListener { _, v, user -> if (user) { prefs.dlnaPreSec = v.toInt(); showPre() } }
+
+        val aheadLabel = label("", 10)
+        val aheadSlider = com.google.android.material.slider.Slider(this).apply {
+            valueFrom = CastSubtitlePlanner.MIN_AHEAD_SEC.toFloat()
+            valueTo = CastSubtitlePlanner.MAX_AHEAD_SEC.toFloat()
+            stepSize = 10f; isTickVisible = false
+            value = prefs.dlnaAheadSec.toFloat()
+        }
+        fun showAhead() { aheadLabel.text = "提前处理  ${prefs.dlnaAheadSec} 秒" }
+        showAhead()
+        box.addView(aheadLabel); box.addView(aheadSlider)
+        aheadSlider.addOnChangeListener { _, v, user -> if (user) { prefs.dlnaAheadSec = v.toInt(); showAhead() } }
+
+        val parLabel = label("", 10)
+        val parSlider = com.google.android.material.slider.Slider(this).apply {
+            valueFrom = CastSubtitlePlanner.MIN_PARALLEL.toFloat()
+            valueTo = CastSubtitlePlanner.MAX_PARALLEL.toFloat()
+            stepSize = 1f; isTickVisible = false
+            value = prefs.dlnaParallel.toFloat()
+        }
+        fun showPar() { parLabel.text = "并行处理数  ${prefs.dlnaParallel} 路" }
+        showPar()
+        box.addView(parLabel); box.addView(parSlider)
+        parSlider.addOnChangeListener { _, v, user -> if (user) { prefs.dlnaParallel = v.toInt(); showPar() } }
+
+        val lineLabel = label("", 10)
+        val lineSlider = com.google.android.material.slider.Slider(this).apply {
+            valueFrom = Prefs.DLNA_MIN_LINES.toFloat()
+            valueTo = Prefs.DLNA_MAX_LINES.toFloat()
+            stepSize = 1f; isTickVisible = false
+            value = prefs.dlnaCapLines.toFloat()
+        }
+        fun showLines() { lineLabel.text = "投屏字幕显示行数  ${prefs.dlnaCapLines} 行" }
+        showLines()
+        box.addView(lineLabel); box.addView(lineSlider)
+        lineSlider.addOnChangeListener { _, v, user -> if (user) { prefs.dlnaCapLines = v.toInt(); showLines() } }
+        box.addView(hint("预处理时间、提前处理、并行处理数在下一次投屏时生效。并行处理数打开后会同时处理几段再合并去重，处理得更快（每段末尾没说完的句子会接着处理到句末）。投屏字幕显示行数立即生效（默认 2 行）。"))
+        box.addView(hint("字幕显示在播放页的下面居中，每句一行，最多显示上面设置的这么多行，最近的一句在最下面（当前正在说的一句）；配色、文字大小和背景浓淡沿用「外观」里的字幕设置。"))
+        box.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (4 * dp).toInt()) })
     }
 
     private fun renderTranscripts() {

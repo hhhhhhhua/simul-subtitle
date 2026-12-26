@@ -283,6 +283,7 @@ class DlnaServer(
             val xml = DlnaXml.envelope(serviceType(service), call.action, outArgs)
             respond(out, "200 OK", "text/xml; charset=\"utf-8\"", xml.toByteArray(Charsets.UTF_8))
         } catch (e: SoapError) {
+            log("DLNA: ${path} error ${e.code} ${e.message}", null)
             val xml = DlnaXml.fault(e.code, e.message ?: "Action Failed")
             respond(out, "500 Internal Server Error", "text/xml; charset=\"utf-8\"", xml.toByteArray(Charsets.UTF_8))
         }
@@ -341,6 +342,7 @@ class DlnaServer(
                 val uri = arg("CurrentURI").trim()
                 val meta = arg("CurrentURIMetaData")
                 val title = DlnaXml.tag(meta, "title")?.takeIf { it.isNotBlank() }
+                log("DLNA: SetAVTransportURI $uri", null)
                 if (uri.isEmpty()) {
                     renderer.stop()
                     currentUri = null; currentTitle = null; currentUriMeta = ""
@@ -669,9 +671,9 @@ class DlnaServer(
         const val DEFAULT_TIMEOUT_SEC = 1800
         const val MAX_TIMEOUT_SEC = 1800
 
-        fun arg(name: String, type: String, dir: String, related: String? = null) =
-            "<argument><name>$name</name><direction>$dir</direction>" +
-                (if (related != null) "<relatedStateVariable>$related</relatedStateVariable>" else "") + "</argument>"
+        fun arg(name: String, direction: String, relatedStateVariable: String) =
+            "<argument><name>$name</name><direction>$direction</direction>" +
+                "<relatedStateVariable>$relatedStateVariable</relatedStateVariable></argument>"
 
         fun action(name: String, args: String = "") = "<action><name>$name</name><argumentList>$args</argumentList></action>"
 

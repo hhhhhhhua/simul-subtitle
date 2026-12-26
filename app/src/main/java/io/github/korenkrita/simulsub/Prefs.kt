@@ -151,6 +151,34 @@ class Prefs(ctx: Context) : SessionPrefs {
     var dlnaPort: Int
         get() = sp.getInt("dlnaPort", 0)
         set(v) = sp.edit().putInt("dlnaPort", v).apply()
+    /** 投屏视频字幕预处理：播放前先处理多少秒的音频（8–60 秒），下次投屏生效。 */
+    var dlnaPreSec: Int
+        get() = sp.getInt("dlnaPreSec", 15).coerceIn(CastSubtitlePlanner.MIN_PREPROCESS_SEC, CastSubtitlePlanner.MAX_PREPROCESS_SEC)
+        set(v) = sp.edit().putInt("dlnaPreSec", v.coerceIn(CastSubtitlePlanner.MIN_PREPROCESS_SEC, CastSubtitlePlanner.MAX_PREPROCESS_SEC)).apply()
+    /**
+     * The display the main screen ([MainActivity]) was last shown on; the DLNA player window opens on the same
+     * display. [DISPLAY_PHONE_ID] until the main screen has reported its display.
+     */
+    var mainDisplayId: Int
+        get() = sp.getInt("mainDisplayId", DISPLAY_PHONE_ID)
+        set(v) = sp.edit().putInt("mainDisplayId", v).apply()
+    /** 投屏视频字幕并行处理数（1–4）：同时预处理多段，完成后合并去重。 */
+    var dlnaParallel: Int
+        get() = sp.getInt("dlnaParallel", 2).coerceIn(CastSubtitlePlanner.MIN_PARALLEL, CastSubtitlePlanner.MAX_PARALLEL)
+        set(v) = sp.edit().putInt("dlnaParallel", v.coerceIn(CastSubtitlePlanner.MIN_PARALLEL, CastSubtitlePlanner.MAX_PARALLEL)).apply()
+    /** 投屏视频字幕预处理开关：关闭后不处理、不等预处理，直接播放（没有投屏字幕）。实时生效。默认打开。 */
+    var dlnaPreprocessOn: Boolean
+        get() = sp.getBoolean("dlnaPreprocessOn", true)
+        set(v) = sp.edit().putBoolean("dlnaPreprocessOn", v).apply()
+    /** 投屏视频字幕显示行数（1–5 行，默认 2 行）：播放页底部最多同时显示几句，最近的一句在最下面。 */
+    var dlnaCapLines: Int
+        get() = sp.getInt("dlnaCapLines", 2).coerceIn(DLNA_MIN_LINES, DLNA_MAX_LINES)
+        set(v) = sp.edit().putInt("dlnaCapLines", v.coerceIn(DLNA_MIN_LINES, DLNA_MAX_LINES)).apply()
+    /** 投屏视频字幕提前处理（并提前缓存）多少秒：30 秒 – 10 分钟，默认 120 秒。 */
+    var dlnaAheadSec: Int
+        get() = sp.getInt("dlnaAheadSec", (CastSubtitlePlanner.DEFAULT_AHEAD_MS / 1000).toInt())
+            .coerceIn(CastSubtitlePlanner.MIN_AHEAD_SEC, CastSubtitlePlanner.MAX_AHEAD_SEC)
+        set(v) = sp.edit().putInt("dlnaAheadSec", v.coerceIn(CastSubtitlePlanner.MIN_AHEAD_SEC, CastSubtitlePlanner.MAX_AHEAD_SEC)).apply()
     /** Give the translator the last finished sentences as context (on by default). */
     override var contextOn: Boolean
         get() = sp.getBoolean("contextOn", true)
@@ -273,6 +301,10 @@ class Prefs(ctx: Context) : SessionPrefs {
         const val DISPLAY_PHONE = "phone"
         /** The phone's own screen: [overlayDisplay] stores this for a placement made there. */
         const val DISPLAY_PHONE_ID = 0
+        /** 投屏字幕显示行数的范围 */
+        const val DLNA_MIN_LINES = 1
+        const val DLNA_MAX_LINES = 5
+        const val DLNA_DEFAULT_LINES = 2
     }
 }
 
