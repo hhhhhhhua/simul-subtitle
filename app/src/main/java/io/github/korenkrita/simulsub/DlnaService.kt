@@ -438,7 +438,7 @@ class DlnaService : Service(), DlnaRenderer {
             }
             return
         }
-        // pause just before the processed range ends, so unprocessed video is never shown
+        // pause just before the processed range ends, so unprocessed video is never shown (strict on live too)
         val rem = pl.remainingCoveredMs(t)
         val ahead = t + PAUSE_MARGIN_MS + 100
         if (rem in 1 until PAUSE_MARGIN_MS && !pl.isProcessed(ahead) && !pl.endsAtOrBefore(ahead)) {

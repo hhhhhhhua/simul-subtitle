@@ -139,39 +139,41 @@ class CastSubtitlesTest {
         assertTrue(p.gateOpen())
         assertFalse(p.playAllowed(0))
         assertNull(p.nextRange()) // the stream has not arrived yet
+        // the live start gate waits for the preprocess time only (no extra chunk: the live window is short)
         p.updateLiveEdge(10_000)
-        assertNull(p.nextRange()) // the start window is 10 s preprocess + one 10 s chunk: the edge must reach 20 s
-        assertTrue(p.gateOpen())
-        p.updateLiveEdge(20_000)
-        assertEquals(CastSubtitlePlanner.Range(0, 20_000), p.nextRange())
-        p.complete(CastSubtitlePlanner.Range(0, 20_000), emptyList())
+        assertEquals(CastSubtitlePlanner.Range(0, 10_000), p.nextRange())
+        p.complete(CastSubtitlePlanner.Range(0, 10_000), emptyList())
         assertFalse(p.gateOpen())
         assertTrue(p.playAllowed(0))
-        // nothing ahead yet: live edge is 20 s, position 0 -> target 20 s, all processed
-        assertNull(p.nextRange())
-        p.updateLiveEdge(60_000)
-        // ahead in chunks of DEFAULT_CHUNK_MS, as far as the stream has arrived
-        val chunk = CastSubtitlePlanner.DEFAULT_CHUNK_MS
-        var end = 20_000L
-        while (end < 60_000L) {
+        // ahead: short live chunks (~ one live segment) as far as the stream has arrived, never past the edge
+        val chunk = CastSubtitlePlanner.LIVE_CHUNK_MS
+        var edge = 10_000L
+        var end = 10_000L
+        while (edge < 62_000L) {
+            // the stream grows by one segment; the planner hands out what has arrived, one live chunk at a time
+            edge += 4_000L
+            p.updateLiveEdge(edge)
             val r = p.nextRange()!!
-            assertEquals(CastSubtitlePlanner.Range(end, minOf(end + chunk, 60_000L)), r)
+            assertEquals(CastSubtitlePlanner.Range(end, minOf(end + chunk, edge)), r)
             p.complete(r, emptyList())
             end = r.endMs
         }
+        assertEquals(62_000L, end)
         assertNull(p.nextRange())
     }
 
     @Test fun liveSeekToUnprocessedWaitsForEdge() {
         val p = CastSubtitlePlanner(preprocessMs = 8_000, live = true)
-        p.updateLiveEdge(18_000) // 8 s preprocess + one 10 s chunk
-        p.complete(p.nextRange()!!, emptyList()) // [0,18000)
+        p.updateLiveEdge(8_000)
+        p.complete(p.nextRange()!!, emptyList()) // [0,8000)
         assertTrue(p.playAllowed(0))
         p.updateLiveEdge(50_000)
-        // seek to 30 s: window [30,38) is within the edge
+        // seek to 30 s: the window [30,38) is within the edge, handed out as one 8 s gate window (a gate is not
+        // cut into live chunks; only the ahead work is)
         assertFalse(p.seek(30_000))
         assertEquals(CastSubtitlePlanner.Range(30_000, 38_000), p.nextRange())
         p.complete(CastSubtitlePlanner.Range(30_000, 38_000), emptyList())
+        assertFalse(p.gateOpen())
         assertTrue(p.playAllowed(30_000))
         // seek to 48 s: window [48,56) past the edge -> waits until the edge reaches 56 s
         assertFalse(p.seek(48_000))
@@ -182,6 +184,43 @@ class CastSubtitlesTest {
         assertEquals(CastSubtitlePlanner.Range(48_000, 56_000), p.nextRange())
         p.complete(CastSubtitlePlanner.Range(48_000, 56_000), emptyList())
         assertTrue(p.playAllowed(48_000))
+    }
+
+    @Test fun livePlaybackPausesAtTheProcessedFrontierUntilTheNextWindowIsProcessed() {
+        // strict on live too: unprocessed content is never played (no subtitles, no play)
+        val p = CastSubtitlePlanner(preprocessMs = 8_000, live = true)
+        p.updateLiveEdge(12_000)
+        p.complete(p.nextRange()!!, emptyList()) // [0,8000)
+        // the ahead work is handed out as a short live chunk [8,12)
+        val ahead = p.nextRange()!!
+        assertEquals(CastSubtitlePlanner.Range(8_000, 12_000), ahead)
+        // playback reaches the processed frontier while only [8,12) is in flight
+        p.onPosition(8_000)
+        assertTrue(p.gateOpen())
+        assertTrue(p.isLiveContinuationGate())
+        assertFalse(p.playAllowed(8_000))
+        assertTrue(p.inFlightCoversGate()) // the in-flight chunk covers what the continuation gate needs
+        // the continuation gate only needs what has arrived: once that chunk is done it clears and playback continues
+        p.complete(ahead, emptyList())
+        assertFalse(p.gateOpen())
+        assertTrue(p.playAllowed(8_000))
+    }
+
+    @Test fun liveContinuationGateWaitsForNewlyArrivedContent() {
+        val p = CastSubtitlePlanner(preprocessMs = 8_000, live = true)
+        p.updateLiveEdge(8_000)
+        p.complete(p.nextRange()!!, emptyList()) // [0,8000)
+        p.onPosition(8_000)
+        assertTrue(p.isLiveContinuationGate())
+        assertFalse(p.playAllowed(8_000))
+        // the edge is at the gate: nothing to hand out yet
+        assertNull(p.nextRange())
+        // new audio arrives: one live chunk is processed and the gate clears at once (only what arrived is needed)
+        p.updateLiveEdge(12_000)
+        assertEquals(CastSubtitlePlanner.Range(8_000, 12_000), p.nextRange())
+        p.complete(CastSubtitlePlanner.Range(8_000, 12_000), emptyList())
+        assertFalse(p.gateOpen())
+        assertTrue(p.playAllowed(8_000))
     }
 
     @Test fun visibleCuesAreRollingLinesEndingWithTheCurrentSentence() {

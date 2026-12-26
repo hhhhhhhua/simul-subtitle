@@ -3,7 +3,6 @@ package io.github.korenkrita.simulsub
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import androidx.media3.common.util.UnstableApi
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -247,7 +246,7 @@ class CastSubtitles(
     /** The furthest end a range may be extended to (to finish its last sentence). */
     private fun actualEndCap(range: CastSubtitlePlanner.Range): Long {
         val want = if (range.endMs > Long.MAX_VALUE - EXT_MAX_MS) Long.MAX_VALUE else range.endMs + EXT_MAX_MS
-        // live: the rest of the sentence is still arriving; the extension loop waits for the live edge as it goes
+        // live: the rest of the sentence is still arriving; the extension loop only takes audio already arrived
         if (source.live) return want
         val lim = planner.limitMs()
         return if (lim == Long.MAX_VALUE) want else minOf(want, lim)
@@ -376,19 +375,15 @@ class CastSubtitles(
         // of the sentence; audio after it is left for the next range.
         var actualEnd = range.endMs
         var curEnd = range.endMs
-        var waitStart = 0L
         val hardMaxEnd = minOf(maxEnd, range.endMs + EXT_MAX_MS)
         while (openId >= 0L && !followedDone && !cancelled()) {
             if (curEnd >= hardMaxEnd) break
             var sliceEnd = minOf(curEnd + EXT_STEP_MS, hardMaxEnd)
             if (source.live) {
-                // the rest of the sentence is still arriving at the live edge: wait for it (bounded)
-                if (planner.limitMs() < sliceEnd) {
-                    if (waitStart == 0L) waitStart = SystemClock.elapsedRealtime()
-                    if (SystemClock.elapsedRealtime() - waitStart > EXT_LIVE_WAIT_MS) break
-                    sleepQuiet(80)
-                    continue
-                }
+                // live: only settle a sentence with audio that has already arrived. Do not wait at the live edge for
+                // the rest of it: the range must finish quickly so the next one can start; the rest of the sentence
+                // is processed by the next range as soon as it arrives.
+                if (planner.limitMs() < sliceEnd) break
             } else {
                 val lim = planner.limitMs()
                 if (lim != Long.MAX_VALUE) sliceEnd = minOf(sliceEnd, lim)
@@ -482,7 +477,5 @@ class CastSubtitles(
         const val EXT_MAX_MS = 8_000L
         /** extension decoding step (1.024 s = a whole number of 32 ms frames) */
         const val EXT_STEP_MS = 1_024L
-        /** live: how long an extension waits for the stream to deliver the rest of the sentence */
-        const val EXT_LIVE_WAIT_MS = 9_000L
     }
 }
