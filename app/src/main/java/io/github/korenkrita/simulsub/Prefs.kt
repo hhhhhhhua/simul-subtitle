@@ -287,6 +287,11 @@ class Prefs(ctx: Context) : SessionPrefs {
     /** URL and model are there and valid: BYOK can start (the key may be left empty, for a free service). */
     val byokReady: Boolean get() = ByokTranslator.chatUrl(byokUrl).second != null && byokModel.isNotEmpty()
 
+    /** 首页「不使用 LLM」: live captions and DLNA cast show the ASR result directly, without LLM translation or Jev. */
+    override var noLlm: Boolean
+        get() = sp.getBoolean("noLlm", false)
+        set(v) = sp.edit().putBoolean("noLlm", v).apply()
+
 
     fun listen(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener) = sp.registerOnSharedPreferenceChangeListener(l)
     fun unlisten(l: android.content.SharedPreferences.OnSharedPreferenceChangeListener) = sp.unregisterOnSharedPreferenceChangeListener(l)

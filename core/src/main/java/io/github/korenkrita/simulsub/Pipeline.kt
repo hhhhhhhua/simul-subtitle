@@ -302,7 +302,15 @@ class Setup(
     /** finished sentences given as context; 0 = none */
     val previousSentences: Int = Pipeline.PREVIOUS_SENTENCES,
     val version: Int = 0,
+    /** no LLM: no translation is asked and the recognized text is shown as the caption itself */
+    val passthrough: Boolean = false,
 )
+
+/** The translator of a passthrough setup (no LLM): never called ([Setup.passthrough] shows the recognized text directly). */
+object NoTranslation : Mt {
+    override fun translate(prompt: String): MtResult? = null
+    override fun cancel() {}
+}
 
 /**
  * The outcome of one real request to the translator or Jev (not a reused translation), for the overlay's lights.
@@ -370,12 +378,14 @@ class Pipeline(
     private val finalsOnlyRecognition: () -> Boolean = { false },
     /** After each real request to the translator (jev false) or Jev (true), on a worker thread; must not block. */
     private val onService: (jev: Boolean, call: ServiceCall) -> Unit = { _, _ -> },
+    /** no LLM: no translation, the recognized text is shown as the caption (see [Setup.passthrough]) */
+    passthrough: Boolean = false,
 ) {
     private class Queued(val job: AsrJob, val submittedAt: Long)
     private class MtJob(val q: Queued, val ja: String, val asrStartAt: Long, val asrEndAt: Long, val setup: Setup)
 
     /** The setup new segments take; see [Setup]. The constructor's settings are the first one. */
-    @Volatile private var current = Setup(mt, scene, source, target, judge, dedupeJoin, previousSentences, setupVersion)
+    @Volatile private var current = Setup(mt, scene, source, target, judge, dedupeJoin, previousSentences, setupVersion, passthrough)
     /** Every setup a pipeline worker may still call (current + those of segments in flight), so [stop] cancels all. */
     private val live: MutableSet<Setup> = java.util.concurrent.ConcurrentHashMap.newKeySet<Setup>().apply { add(current) }
     /** The setup each recent segment took (ASR thread writes, MT / check threads read through their jobs). */
@@ -678,8 +688,9 @@ class Pipeline(
                 // checks above and before the queue is touched: a skipped draft must not drop the one already queued,
                 // and a draft that was never translated must not become what the next one is measured against.
                 // A final always goes through.
-                // the next plain draft is skipped only after a plain one (a sentence-end candidate is recognized anyway)
-                if (!q.job.isFinal && !worthSendingDraft(q.job.segmentId, ja)) {
+                // the next plain draft is skipped only after a plain one (a sentence-end candidate is recognized anyway);
+                // passthrough translates nothing, so every draft is worth showing
+                if (!q.job.isFinal && !setup.passthrough && !worthSendingDraft(q.job.segmentId, ja)) {
                     if (!q.job.endOfSpeech) skipNextDraft += q.job.segmentId
                     return@synchronized
                 }
@@ -907,6 +918,21 @@ class Pipeline(
             if (!j.q.job.isFinal) synchronized(lock) { sentDraft[j.q.job.segmentId] = j.ja }
             val job = j.q.job
             val start = clock()
+            if (j.setup.passthrough) {
+                // no LLM: the recognized text itself is the caption, with no translation request or service call
+                if (!job.isFinal) synchronized(lock) { sentDraft[job.segmentId] = j.ja }
+                if (job.isFinal) rememberFinal(job.segmentId, j.ja)
+                val end = clock()
+                if (!running) return
+                val backlog = synchronized(lock) {
+                    if (job.isFinal) pendingFinalAudioMs -= audioMs(job)
+                    pendingFinals() + inFlightFinals
+                }
+                onCaption(caption(j, job.isFinal, job.revision, j.ja, start, end, 0))
+                if (job.isFinal) synchronized(lock) { inFlightFinals-- }
+                onBacklog(backlog - if (job.isFinal) 1 else 0)
+                continue
+            }
             val ctx = previousFor(job.segmentId, j.setup.previousSentences)
             // nothing to translate in a segment of only punctuation ("。" "…"): a translator answers it with commentary
             val translatable = hasText(j.ja)

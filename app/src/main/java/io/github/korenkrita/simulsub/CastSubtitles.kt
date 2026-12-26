@@ -96,13 +96,16 @@ class CastSubtitles(
                 return
             }
             status = null
-            // The translator: BYOK when configured; without one the recognized text itself is shown. A service never
-            // probed for its thinking-off switch is probed in the background while the first audio is processed.
-            val svc = prefs.byokService()?.takeIf { it.model.isNotEmpty() && ByokTranslator.chatUrl(it.url).second != null }
-            var byokSystem = ""
+            // The translator: BYOK when configured; without one (or with 不使用 LLM) the recognized text itself is
+            // shown. A service never probed for its thinking-off switch is probed in the background while the first
+            // audio is processed.
+            val noLlm = prefs.noLlm
+            val svc: ByokService? = if (noLlm) null else savedTranslator(prefs)
+            if (noLlm) log("cast preprocess: no LLM (ASR text shown directly)")
+            // computed even without a service now: the 不使用 LLM switch may be turned off while a cast runs
+            val byokSystem = byokSystem(prefs.scene, lang, target)
             val variantName = AtomicReference<String?>(null)
             if (svc != null) {
-                byokSystem = byokSystem(prefs.scene, lang, target)
                 val stored = prefs.byokVariant(svc.url, svc.model)
                 if (stored == null) {
                     val p = ByokTranslator(svc, byokSystem, null, deadlineMs = 6_000, maxTokens = mtMaxTokens(target))
@@ -198,7 +201,9 @@ class CastSubtitles(
                 val translatorNow: () -> ByokTranslator? = {
                     translator?.let { it }
                         ?: run {
-                            val t = svc?.let {
+                            // 不使用 LLM (read live): no translator; turned off mid-cast, use the saved service if any
+                            val s = if (prefs.noLlm) null else svc ?: savedTranslator(prefs)
+                            val t = s?.let {
                                 openTranslator(it, byokSystem, variantName, probeThread, target, myGen, cancelled)
                             }
                             if (t != null) translator = t
@@ -288,6 +293,10 @@ class CastSubtitles(
             notifyChanged()
         }
     }
+
+    /** The saved BYOK service when it is complete enough to translate with; null: none (the recognized text is shown). */
+    private fun savedTranslator(p: Prefs): ByokService? =
+        p.byokService()?.takeIf { it.model.isNotEmpty() && ByokTranslator.chatUrl(it.url).second != null }
 
     private fun sleepQuiet(ms: Long): Boolean = try {
         Thread.sleep(ms); false
@@ -433,7 +442,8 @@ class CastSubtitles(
             }
             val src = shown?.text?.trim().orEmpty()
             if (src.isEmpty() || src.none { it.isLetterOrDigit() }) continue
-            val mt = translator()
+            // 不使用 LLM (read live): the recognized text is the subtitle itself, no translator request
+            val mt = if (prefs.noLlm) null else translator()
             if (cancelled()) return null
             var text = src
             if (mt != null) {

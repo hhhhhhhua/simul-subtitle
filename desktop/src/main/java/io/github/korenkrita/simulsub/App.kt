@@ -67,7 +67,7 @@ private fun sizeText(b: Long) = if (b >= 1e6) "%.1f MB".format(b / 1e6) else "%.
 
 /** Starts captions from the home screen, the menu bar or the toolbar; null when it cannot, with the reason. */
 private fun startCaptions(): String? {
-    if (!prefs.byokReady) return "LLM API 还没填完整：请在设置「翻译」里填好服务地址、模型 ID 和 API Key 并保存。"
+    if (!prefs.byokReady && !prefs.noLlm) return "LLM API 还没填完整：请在设置「翻译」里填好服务地址、模型 ID 和 API Key 并保存。"
     // the recognition model of the spoken language must be there (the built-in ones are in the app)
     val asr = AsrModels.picked(prefs.sourceLang, prefs.asrModel(prefs.sourceLang))
     if (asr != null && !asr.builtIn && !AsrModels.present(dataDir, asr)) return "语音识别模型「${asr.name}」还没下载。"
@@ -199,12 +199,12 @@ private fun Home(startError: String?, setStartError: (String?) -> Unit, openTran
         @Composable fun bigButton(fill: Color, onClick: () -> Unit, content: @Composable () -> Unit) =
             Box(Modifier.fillMaxWidth().height(44.dp).background(fill, RoundedCornerShape(10.dp)).clickable { onClick() },
                 contentAlignment = Alignment.Center) { content() }
-        val ready = prefs.byokReady
+        val ready = prefs.byokReady || prefs.noLlm
         when {
             running && ended -> status(C.warn, "字幕已经停了", "原因写在字幕框里。点下面的按钮关掉它，然后可以重新开始。")
             running && paused -> status(C.warn, "字幕已暂停", "声音不再识别，字幕窗口保留。点「继续字幕」接着出字幕。")
             running -> status(C.ok, "字幕正在显示", "回到你要看的视频或直播就行。\n点一下字幕，可以调大小、暂停或停止；关掉这个窗口字幕也会继续，${if (isWindows) "任务栏右下角" else "菜单栏"}的图标里可以停止。")
-            !ready -> status(C.warn, "先填翻译用的 LLM API", "填好服务地址、模型 ID 和 API Key，点「测试连接」，就能开始。声音识别已经装在 App 里，不用下载。")
+            !ready -> status(C.warn, "先填翻译用的 LLM API", "填好服务地址、模型 ID 和 API Key，点「测试连接」，就能开始；或者打开下面的「不使用 LLM」直接显示识别结果。声音识别已经装在 App 里，不用下载。")
             startError != null -> status(C.err, "还不能开始", startError)
             else -> status(C.brand, "可以开始了", "点下面的按钮开始。" + if (isWindows) "" else "第一次会问你是否允许同传字幕录制系统声音，请选「允许」。")
         }
@@ -239,6 +239,7 @@ private fun Home(startError: String?, setStartError: (String?) -> Unit, openTran
             }
         }
         Hint(if (running) "视频里说的语言 → 字幕的语言。字幕运行中，改了从下一句开始生效（换语种会换成那一种语言选定的语音识别模型）。" else "视频里说的语言 → 字幕的语言。知道是哪种语言就选上：会用它专属的语音识别模型，翻译也更准。")
+        SwitchRow("不使用 LLM（直接显示识别结果）", "打开后不翻译，识别出什么就显示什么；不发给 LLM，也不用 LLM API。从下次开始字幕起生效。", prefs.noLlm) { prefs.noLlm = it }
         Spacer(Modifier.height(12.dp))
         when {
             running && ended -> Btn("关掉字幕", modifier = Modifier.fillMaxWidth()) { CaptionService.stop() }
@@ -262,7 +263,8 @@ private fun Home(startError: String?, setStartError: (String?) -> Unit, openTran
         val host = ByokTranslator.chatUrl(prefs.byokUrl).second?.let { java.net.URI(it).host }
         Row(Modifier.fillMaxWidth().clickable { openTranslate() }.padding(top = 10.dp, bottom = 2.dp, start = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text(if (ready) {
+            Text(if (prefs.noLlm) "翻译：已关（直接显示识别结果）"
+            else if (ready) {
                 val p = prefs.byokProfile.name.takeIf { prefs.byokProfiles.size > 1 }
                 "翻译：" + (if (p != null) "$p · " else "") + "${prefs.byokModel} · $host"
             } else "翻译：还没填 LLM API", color = C.text2, fontSize = 14.sp,

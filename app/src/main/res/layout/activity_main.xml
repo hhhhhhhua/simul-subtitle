@@ -118,6 +118,17 @@
                         android:gravity="center_vertical"
                         android:orientation="horizontal" />
 
+                    <!-- 不使用 LLM: show the ASR result directly, no translation (live captions and DLNA cast) -->
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/homeNoLlm"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:minHeight="48dp"
+                        android:text="不使用 LLM（直接显示识别结果）"
+                        android:textColor="@color/text"
+                        android:textSize="15sp" />
+
                     <com.google.android.material.progressindicator.LinearProgressIndicator
                         android:id="@+id/progress"
                         android:layout_width="match_parent"
@@ -183,6 +194,46 @@
                             android:src="@drawable/ic_chevron_right"
                             app:tint="@color/muted" />
                     </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- DLNA 投屏接收 and its subtitle preprocessing: the same switches as 设置 › 记录 -->
+            <TextView
+                style="@style/SectionTitle"
+                android:text="投屏接收（DLNA）" />
+
+            <com.google.android.material.card.MaterialCardView style="@style/ListCard">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/homeDlna"
+                        style="@style/RowSwitch"
+                        android:text="接收投屏（DLNA）" />
+
+                    <TextView
+                        style="@style/RowSub"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
+                        android:paddingBottom="8dp"
+                        android:text="打开后，同一 Wi-Fi 下的手机或电脑可以「投屏」到这台设备，用内置的 ExoPlayer 播放。只接受局域网内的投屏。" />
+
+                    <View style="@style/RowDivider" />
+
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/homeDlnaPre"
+                        style="@style/RowSwitch"
+                        android:text="预处理字幕" />
+
+                    <TextView
+                        style="@style/RowSub"
+                        android:paddingStart="14dp"
+                        android:paddingEnd="14dp"
+                        android:paddingBottom="10dp"
+                        android:text="打开时：先处理一段音频再开始播放，播放中提前处理后面的内容，投屏画面一定有字幕。关闭时：不处理、不等待，直接播放，没有投屏字幕。立即生效。" />
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 

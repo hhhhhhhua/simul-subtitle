@@ -71,7 +71,7 @@ class CaptionSessionTest {
         override val keepChars = CaptionBoard.DEFAULT_CHARS
         override val finalOnly = false
         override val showJa = true
-        override val showStats = false
+        @Volatile override var showStats = false
         @Volatile override var scene = Scene.GENERAL
         override val sourceLang: Lang? = Lang.JA
         override val targetLang = Target.ZH
@@ -82,7 +82,9 @@ class CaptionSessionTest {
         override fun jevKey(p: JevProvider): String? = null
         @Volatile var custom: Pair<JevCustom, String>? = null
         override fun jevCustomService() = custom
-        override fun byokService() = ByokService("http://127.0.0.1:${server.localPort}/v1/chat/completions", "m-1", "")
+        @Volatile var byok: ByokService? = ByokService("http://127.0.0.1:${server.localPort}/v1/chat/completions", "m-1", "")
+        override fun byokService() = byok
+        @Volatile override var noLlm = false
         // tested before: no probe
         override fun byokVariant(url: String, model: String): String? = ByokTranslator.NONE_WORKED
         override fun setByokVariant(url: String, model: String, name: String?) {}
@@ -228,6 +230,24 @@ class CaptionSessionTest {
         assertTrue(host.finished.await(20, TimeUnit.SECONDS))
         assertTrue(host.diags.toString(), host.diags.any { it.contains("在线 Decisions 模型辅助已暂停：自定义服务的地址或模型还没填好") })
         assertEquals(emptyList<String>(), jevCalls)
+    }
+
+    /** 不使用 LLM: starts with no LLM API filled in, does not translate, shows the recognized text as the caption. */
+    @Test
+    fun noLlmShowsTheRecognizedTextWithoutByokOrTranslation() {
+        val host = FakeHost(FakeAudio(1.5f, "⚠ 系统声音采集停止了（退出码 1）"))
+        host.prefs.byok = null
+        host.prefs.noLlm = true
+        val s = CaptionSession(host)
+        host.post { s.start() }
+        assertTrue(host.ended.await(20, TimeUnit.SECONDS))
+        assertTrue(host.released.await(5, TimeUnit.SECONDS))
+        host.settle()
+        val finals = host.lines.filter { it.isFinal }
+        assertTrue(finals.isNotEmpty())
+        assertEquals("テスト", finals.last().zh)
+        assertEquals(null, finals.last().ja) // no separate original line: the caption itself is the original
+        assertEquals(0, mtCalls.get())
     }
 
     @Test

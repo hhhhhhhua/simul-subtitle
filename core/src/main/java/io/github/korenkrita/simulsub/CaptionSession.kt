@@ -29,6 +29,8 @@ interface SessionPrefs {
     /** the saved [JevProvider.CUSTOM] service and its key ("" = none), read together; null before one is saved */
     fun jevCustomService(): Pair<JevCustom, String>?
     fun byokService(): ByokService?
+    /** no LLM: the recognized text is shown directly, without translation or Jev (live captions and DLNA cast) */
+    val noLlm: Boolean
     fun byokVariant(url: String, model: String): String?
     fun setByokVariant(url: String, model: String, name: String?)
     /** The recognition model picked for [lang] ([AsrModels] id); null: its default (the first built-in one) */
@@ -171,6 +173,8 @@ class CaptionSession(private val host: SessionHost) {
     private var jevFrom = 0
     /** this session has a Jev judge: the segmenter asks it at sentence ends */
     @Volatile private var jevActive = false
+    /** the setup in use is passthrough (no LLM): the caption is the recognized text itself */
+    @Volatile private var passthrough = false
     @Volatile private var logWarned = false
     /** the finished sentences as text, when kept; written by the pipeline's thread, closed by the session thread */
     @Volatile private var transcript: Transcript? = null
@@ -210,13 +214,15 @@ class CaptionSession(private val host: SessionHost) {
         try {
             // Fixed for the whole session (the home screen disables them while running): the two Jev switches.
             // Everything else a sentence is translated with is a [Setup], rebuilt when it changes (below).
-            val jevEnds = prefs.jevOn; val jevCheck = prefs.jevCheck
+            // No LLM at the start (首页「不使用 LLM」): neither LLM translation nor Jev is used this session.
+            val noLlm0 = prefs.noLlm
+            val jevEnds = prefs.jevOn && !noLlm0; val jevCheck = prefs.jevCheck && !noLlm0
             val wantJev = jevEnds || jevCheck
             // a change from here on is seen by the snapshot below or rebuilt after the start
             val order = SetupOrder<ByokService, ByokTranslator.ThinkingOff?>(cancelLock).also { this.order = it }
             val v0 = order.version()
             val s0 = Snap(prefs, wantJev)
-            if (s0.byok == null || s0.byok.model.isEmpty()) {
+            if (!s0.noLlm && (s0.byok == null || s0.byok.model.isEmpty())) {
                 setStatus("⚠ LLM API 还没填完整（地址、模型 ID），请到设置「翻译」里填好"); host.logWarn("byok incomplete"); return
             }
             val t0 = monoMs()
@@ -252,7 +258,7 @@ class CaptionSession(private val host: SessionHost) {
             sl?.write(mapOf("ev" to "session_start", "app" to host.appVersion,
                 "jev_requested" to jevEnds, "jev_ends" to jevEnds, "jev_check" to jevCheck, "final_only" to prefs.finalOnly,
                 "asr_model" to asrId, "asr_finals_only" to (asrModel?.finalOnly != null),
-                "mt_engine" to "byok",
+                "mt_engine" to if (noLlm0) "none" else "byok",
                 "load_ms" to (t2 - t0)) + host.deviceInfo(s0.byok?.url) + s0.log())
 
             /**
@@ -303,8 +309,8 @@ class CaptionSession(private val host: SessionHost) {
                 }
             }
 
-            /** A built setup, the warnings it comes with, the BYOK service it really uses and its log entry. */
-            class Built(val setup: Setup, val notice: String, val byok: ByokService, val byokEv: Map<String, Any?>)
+            /** A built setup, the warnings it comes with, the BYOK service it really uses (null: no LLM) and its log entry. */
+            class Built(val setup: Setup, val notice: String, val byok: ByokService?, val byokEv: Map<String, Any?>)
 
             /**
              * The translator for BYOK and the service it uses. [wait]: probe a new service here (the start); otherwise
@@ -357,6 +363,12 @@ class CaptionSession(private val host: SessionHost) {
             /** A setup for [s] and the warnings it comes with; null: stopped, or overtaken (the newer change builds). */
             fun make(s: Snap, version: Int, wait: Boolean): Built? {
                 val notices = mutableListOf<String>()
+                if (s.noLlm) {
+                    // 不使用 LLM: the recognized text itself is the caption; no translator, no probe, no Jev
+                    val ev = mapOf<String, Any?>("variant" to null, "system" to null, "mt_url" to null, "mt_model" to null)
+                    return Built(Setup(NoTranslation, s.scene, s.source, s.target, null, s.dedupe, s.contextN, version, passthrough = true),
+                        notices.joinToString("  ·  "), null, ev)
+                }
                 val (mt, used, ev) = byok(s, version, wait, notices) ?: return null
                 // one Jev client for both features; no key = both paused until one is entered
                 // pauses count deep sleep: one kept across sessions ends at the time the service named
@@ -384,7 +396,7 @@ class CaptionSession(private val host: SessionHost) {
             while (!stopping && (built == null || !order.publish(v) { true })) {
                 v = order.version()
                 val s = Snap(prefs, wantJev, firstSnap.byok)
-                if (s.byok == null || s.byok.model.isEmpty()) return
+                if (!s.noLlm && (s.byok == null || s.byok.model.isEmpty())) return
                 firstSnap = s
                 built = make(s, v, wait = true)
             }
@@ -392,6 +404,7 @@ class CaptionSession(private val host: SessionHost) {
             val first = built.setup
             notice = built.notice
             inUse = built.byok
+            passthrough = first.passthrough
             jevEndsOn = jevEnds; jevCheckOn = jevCheck
             // the services really in use (BYOK: the one its probe accepted, not a newly saved one still probed)
             var mtId = built.byok; var jevId = firstSnap.jevId
@@ -422,6 +435,7 @@ class CaptionSession(private val host: SessionHost) {
                 dedupeJoin = first.dedupeJoin,
                 previousSentences = first.previousSentences,
                 setupVersion = first.version,
+                passthrough = first.passthrough,
                 log = { e -> sl?.write(e) },
                 drafts = { !prefs.finalOnly }, // "only finished sentences" saves the draft work, not just hides it
                 // Qwen3-ASR costs seconds a sentence: its drafts would only queue up behind each other (see AsrModels)
@@ -449,7 +463,7 @@ class CaptionSession(private val host: SessionHost) {
                     if (v == published || stopping) return@Runnable
                     val s = Snap(prefs, wantJev, inUse)
                     // BYOK is only switched by "保存", which checks the fields; a half-filled one keeps the current setup
-                    if (s.byok == null || s.byok.model.isEmpty()) return@Runnable
+                    if (!s.noLlm && (s.byok == null || s.byok.model.isEmpty())) return@Runnable
                     val b = make(s, v, wait = false) ?: return@Runnable
                     // the version check and the publication under the lock every change bumps the version under: a newer
                     // change or the session end either comes before (this setup is dropped) or after (it rebuilds again)
@@ -464,10 +478,15 @@ class CaptionSession(private val host: SessionHost) {
                         if (jevNew) { jevFrom = v; jevState = null }
                         refresh()
                     }
-                    if (!order.publish(v) { pl.setSetup(b.setup) { main.post { activate.run() } } }) return@Runnable
+                    if (!order.publish(v) {
+                            pl.setSetup(b.setup) {
+                                passthrough = b.setup.passthrough // before the new setup can produce a caption
+                                main.post { activate.run() }
+                            }
+                        }) return@Runnable
                     mtId = m; jevId = j
                     published = v
-                    inUse = b.byok
+                    if (b.byok != null) inUse = b.byok
                     notice = b.notice
                     logUsed(b, s, change = true)
                     refresh()
@@ -607,8 +626,12 @@ class CaptionSession(private val host: SessionHost) {
     }
 
     private fun onCaption(c: Caption, log: SessionLog?) {
-        // a failed translation is kept as shown ("[翻译失败] …"); a segment with nothing to show is not a sentence
-        if (c.isFinal && c.zh.isNotEmpty()) transcript?.sentence(c.segmentId, c.ja, c.zh)
+        // a failed translation is kept as shown ("[翻译失败] …"); a segment with nothing to show is not a sentence.
+        // Without an LLM the caption is the recognized text itself: written once, without a translation line.
+        if (c.isFinal && c.zh.isNotEmpty()) {
+            if (passthrough) transcript?.sentence(c.segmentId, c.ja, "")
+            else transcript?.sentence(c.segmentId, c.ja, c.zh)
+        }
         val t = c.timing
         // timings only: the text of what was said stays out of logcat (it goes to the session log when that is on)
         host.logInfo("seg=${c.segmentId}.${c.revision}${if (c.isFinal) "F" else "d"} audio=${t.audioMs} wait=${t.segmentWaitMs} " +
@@ -629,7 +652,7 @@ class CaptionSession(private val host: SessionHost) {
         if (stopping) return@post // a stopped session's late events never touch the window
         // "only finished sentences": drafts are hidden (and a draft already on screen disappears), read live from prefs
         val shown = board.snapshot().let { s -> if (prefs.finalOnly) s.filter { it.isFinal } else s }
-        val showJa = prefs.showJa
+        val showJa = prefs.showJa && !passthrough // no original line: without an LLM the caption is the original
         val lines = shown.map { CaptionLine(it.zh, if (showJa) it.ja else null, it.isFinal, it.segmentId) }
         // status messages (loading, errors, overload) always show; timings only when enabled in settings
         val diag = buildString {
@@ -647,7 +670,7 @@ class CaptionSession(private val host: SessionHost) {
             if (prefs.showStats && status.isEmpty()) shown.lastOrNull()?.let { c ->
                 val t = c.timing
                 if (isNotEmpty()) append("  ·  ")
-                append("识别 ${t.asrMs}ms · 翻译 ${t.mtMs}ms")
+                append(if (passthrough) "识别 ${t.asrMs}ms" else "识别 ${t.asrMs}ms · 翻译 ${t.mtMs}ms")
                 // capture → this text update, for the caption actually rendered now ("~": read time, not capture time)
                 lastUpdateMs[c.segmentId to c.revision]?.let { ms ->
                     append(" · 延迟 ${if (c.timeEstimated) "~" else ""}${"%.1f".format(ms / 1000.0)}s")
@@ -720,6 +743,8 @@ class CaptionSession(private val host: SessionHost) {
      * [log] leaves out the keys.
      */
     private class Snap(prefs: SessionPrefs, wantJev: Boolean, fallback: ByokService? = null) {
+        /** 不使用 LLM: the recognized text is shown directly, no translator or Jev */
+        val noLlm = prefs.noLlm
         val scene = prefs.scene
         val source = prefs.sourceLang
         val target = prefs.targetLang
@@ -745,6 +770,7 @@ class CaptionSession(private val host: SessionHost) {
         val jevId = jevKey?.let { "${provider.name}\n$jevUrl\n$jevModel\n$it" }
 
         fun log() = mapOf("scene" to scene.label, "source_lang" to (source?.code ?: "auto"), "target_lang" to target.stored,
+            "no_llm" to noLlm,
             "jev" to jevKey?.let { provider.name }, "jev_model" to jevKey?.let { jevModel },
             "jev_url" to jevKey?.let { if (provider == JevProvider.CUSTOM) jevUrl else null },
             "dedupe_join" to dedupe, "context_sentences" to contextN,
@@ -757,7 +783,7 @@ class CaptionSession(private val host: SessionHost) {
          * then bumps byokSaved, so a half-saved address or model never becomes a setup. jevKey:* is matched apart.
          */
         private val setupKeys = setOf("scene", "scenes", "contextOn", "contextSentences", "dedupeJoin", "jevProvider", "jevCustom",
-            "sourceLang", "targetLang")
+            "sourceLang", "targetLang", "noLlm")
         // Apple silicon: four of the performance cores (M4 Pro: a 7 s recognition 53 -> 44 ms against 2 threads; 6 gave
         // 41 ms), and four threads on a Windows PC too. 8 Gen 3 (1×X4 + 5×A720 + 2×A520): four threads fit on the big
         // cores; not measured on a phone.

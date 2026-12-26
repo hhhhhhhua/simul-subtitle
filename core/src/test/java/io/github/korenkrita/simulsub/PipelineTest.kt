@@ -1742,6 +1742,55 @@ class PipelineTest {
         assertFalse(p.setSetup(Setup(FakeMt(1), version = 99)))
     }
 
+    /** 不使用 LLM: no translation is asked; the recognized text itself is the caption, drafts included. */
+    @Test
+    fun passthroughShowsTheRecognizedTextWithoutAskingTheTranslator() {
+        val mt = FakeMt(1)
+        val out = Collections.synchronizedList(ArrayList<Caption>())
+        val done = CountDownLatch(1)
+        val asr = object : Asr {
+            override fun recognize(samples: FloatArray): String = when (samples.size) {
+                1 -> "今日はゲーム配信を始めます"
+                2 -> "今日はゲーム配信を始めますよ" // +2 characters: normally not worth a draft, but nothing is translated here
+                else -> "今日はゲーム配信を始めますよろしく"
+            }
+        }
+        val p = Pipeline(asr, mt, { out.add(it); if (it.isFinal) done.countDown() }, passthrough = true)
+        p.start()
+        p.submit(job(1, 1, false, 1))
+        while (out.none { !it.isFinal }) Thread.sleep(5) // the first draft is shown before it can be replaced
+        p.submit(job(1, 2, false, 2)); Thread.sleep(80)
+        p.submit(job(1, 3, true, 7))
+        assertTrue(done.await(3, TimeUnit.SECONDS)); p.stop(); p.awaitStopped()
+        assertTrue(mt.calls.isEmpty())
+        // drafts pass through too, even one that barely grew
+        assertEquals(listOf("今日はゲーム配信を始めます", "今日はゲーム配信を始めますよ"),
+            out.filter { !it.isFinal }.map { it.zh }.distinct())
+        val fin = out.last()
+        assertTrue(fin.isFinal)
+        assertEquals("今日はゲーム配信を始めますよろしく", fin.zh)
+        assertEquals(fin.ja, fin.zh)
+        assertTrue(out.all { !it.zh.startsWith("[翻译失败]") })
+    }
+
+    /** A setup switched to passthrough (首页开关 changed while running): the next segment is shown as recognized text. */
+    @Test
+    fun switchingToPassthroughWhileRunningStopsTranslatingFromTheNextSegment() {
+        val mt = FakeMt(1)
+        val out = Collections.synchronizedList(ArrayList<Caption>())
+        val done = CountDownLatch(2)
+        val p = Pipeline(FakeAsr(), mt, { out.add(it); if (it.isFinal) done.countDown() })
+        p.start()
+        p.submit(job(1, 1, true, 10))
+        while (out.none { it.isFinal }) Thread.sleep(5)
+        assertTrue(p.setSetup(Setup(NoTranslation, version = 1, passthrough = true)))
+        p.submit(job(2, 1, true, 20))
+        assertTrue(done.await(3, TimeUnit.SECONDS)); p.stop(); p.awaitStopped()
+        assertEquals(1, mt.calls.size)
+        val second = out.first { it.isFinal && it.segmentId == 2L }
+        assertEquals("ジャ20", second.zh)
+    }
+
     @Test
     fun theContextCountFollowsTheSetupOfEachSegment() {
         val mt = FakeMt(1)

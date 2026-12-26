@@ -198,6 +198,8 @@ class Prefs internal constructor(private val file: File) : SessionPrefs {
     override fun setByokVariant(url: String, model: String, name: String?) = put("byokVariant:$url|$model" to name)
     /** address and model are there (the key may be left empty, for a free service) */
     val byokReady: Boolean get() = ByokTranslator.chatUrl(byokUrl).second != null && byokModel.isNotEmpty()
+    /** 首页「不使用 LLM」: captions show the ASR result directly, without LLM translation or Jev */
+    override var noLlm: Boolean get() = bool("noLlm", false); set(v) = put("noLlm" to v)
 
     fun listen(l: (String) -> Unit) = listeners.add(l)
     fun unlisten(l: (String) -> Unit) = listeners.remove(l)

@@ -35,6 +35,9 @@ class MainActivity : Activity() {
     private lateinit var primary: MaterialButton
     private lateinit var secondary: MaterialButton
     private lateinit var permList: LinearLayout
+    private lateinit var noLlmSwitch: MaterialSwitch
+    private lateinit var homeDlna: MaterialSwitch
+    private lateinit var homeDlnaPre: MaterialSwitch
     /** How the sound of the chosen app is captured now: "Shizuku / Sui" or "root"; null = not ready. */
     @Volatile private var privMode: PrivCaptureClient.Mode = PrivCaptureClient.Mode.NONE
     @Volatile private var privChecked = false
@@ -81,9 +84,9 @@ class MainActivity : Activity() {
         prefs = Prefs(this)
         DlnaService.sync(this)
         dlnaListener = object : DlnaService.Listener {
-            override fun onCastEnabled(on: Boolean, port: Int, ip: String?) { main.post { renderDlna(); updateMiniIcon() } }
+            override fun onCastEnabled(on: Boolean, port: Int, ip: String?) { main.post { renderDlna(); renderHomeDlna(); updateMiniIcon() } }
             override fun onCastState(state: io.github.korenkrita.simulsub.dlna.DlnaTransportState, title: String?, uri: String?) {
-                main.post { renderDlna(); updateMiniIcon() }
+                main.post { renderDlna(); renderHomeDlna(); updateMiniIcon() }
             }
         }
         DlnaService.addListener(dlnaListener!!)
@@ -95,6 +98,13 @@ class MainActivity : Activity() {
         primary = findViewById(R.id.primary)
         secondary = findViewById(R.id.secondary)
         permList = findViewById(R.id.permList)
+        noLlmSwitch = findViewById(R.id.homeNoLlm)
+        noLlmSwitch.isChecked = prefs.noLlm
+        noLlmSwitch.setOnCheckedChangeListener { _, v -> if (prefs.noLlm != v) { prefs.noLlm = v; renderService(); render() } }
+        homeDlna = findViewById(R.id.homeDlna)
+        homeDlna.setOnCheckedChangeListener { _, v -> if (prefs.dlnaOn != v) setDlnaOn(v) }
+        homeDlnaPre = findViewById(R.id.homeDlnaPre)
+        homeDlnaPre.setOnCheckedChangeListener { _, v -> if (prefs.dlnaPreprocessOn != v) setDlnaPreprocess(v) }
         setupStyle()
         renderTranslate()
         renderDisplays()
@@ -447,11 +457,14 @@ class MainActivity : Activity() {
     /** The home card's last row: the LLM API translations go to (or that none is set up yet); opens 设置 › 翻译. */
     private fun renderService() {
         val host = ByokTranslator.chatUrl(prefs.byokUrl).second?.let { android.net.Uri.parse(it).host }
-        findViewById<TextView>(R.id.serviceText).text =
-            if (prefs.byokReady) {
+        findViewById<TextView>(R.id.serviceText).text = when {
+            prefs.noLlm -> "翻译：已关（直接显示识别结果，同声和投屏都生效）"
+            prefs.byokReady -> {
                 val p = prefs.byokProfile.name.takeIf { prefs.byokProfiles.size > 1 }
                 "翻译：" + (if (p != null) "$p · " else "") + "${prefs.byokModel} · $host"
-            } else "翻译：还没填 LLM API"
+            }
+            else -> "翻译：还没填 LLM API"
+        }
         findViewById<View>(R.id.serviceRow).setOnClickListener { openTranslate() }
     }
 
@@ -550,6 +563,8 @@ class MainActivity : Activity() {
     private var startRefused = false
 
     private fun render() {
+        if (noLlmSwitch.isChecked != prefs.noLlm) noLlmSwitch.isChecked = prefs.noLlm
+        renderHomeDlna()
         progress.visibility = View.GONE
         secondary.visibility = View.GONE
         primary.isEnabled = true
@@ -571,7 +586,7 @@ class MainActivity : Activity() {
             val hint = if (missingPerm) "点下面的按钮，按提示允许下方两项，就能开始。"
                 else "点下面的按钮，再在弹出的窗口里选你要听的 App。"
             renderService()
-            if (!prefs.byokReady) {
+            if (!prefs.byokReady && !prefs.noLlm) {
                 // nothing else to set up: without an LLM API there is nothing to start, so the one action goes there
                 status(R.color.warn, "先填翻译用的 LLM API", "填好服务地址、模型 ID 和 API Key，点「测试连接」，就能开始。声音识别已经装在 App 里，不用下载。")
                 primary.text = "去填写"; primary.setIconResource(R.drawable.ic_settings)
@@ -1455,17 +1470,31 @@ class MainActivity : Activity() {
         }
     }
 
+    /** 首页的 DLNA 开关：和 设置 › 记录 › 投屏接收（DLNA） 是同一组设置，两边保持同步。 */
+    private fun renderHomeDlna() {
+        if (homeDlna.isChecked != prefs.dlnaOn) homeDlna.isChecked = prefs.dlnaOn
+        if (homeDlnaPre.isChecked != prefs.dlnaPreprocessOn) homeDlnaPre.isChecked = prefs.dlnaPreprocessOn
+    }
+
+    private fun setDlnaOn(on: Boolean) {
+        prefs.dlnaOn = on
+        dlnaStartAt = if (on) System.currentTimeMillis() else 0L
+        if (on) DlnaService.start(this) else DlnaService.stop(this)
+        main.postDelayed({ if (!isDestroyed) { renderDlna(); renderHomeDlna() } }, 500)
+    }
+
+    private fun setDlnaPreprocess(on: Boolean) {
+        prefs.dlnaPreprocessOn = on
+        DlnaService.setPreprocessOn(on)
+        renderDlna(); renderHomeDlna()
+    }
+
     /** 设置 › 记录 › 投屏接收（DLNA）: the switch and what the receiver is doing now. */
     private fun renderDlna() {
         val box = findViewById<LinearLayout>(R.id.dlnaList) ?: return
         box.removeAllViews()
         switchRow(box, "接收投屏（DLNA）", "打开后，同一 Wi-Fi 下的手机或电脑可以「投屏」到这台设备，用内置的 ExoPlayer 播放。只接受局域网内的投屏，关闭后完全停止服务。默认关闭。",
-            prefs.dlnaOn) {
-            prefs.dlnaOn = it
-            dlnaStartAt = if (it) System.currentTimeMillis() else 0L
-            if (it) DlnaService.start(this) else DlnaService.stop(this)
-            main.postDelayed({ renderDlna() }, 500)
-        }
+            prefs.dlnaOn) { setDlnaOn(it) }
         renderDlnaSubtitleSettings(box)
         if (!prefs.dlnaOn) return
         val dp = resources.displayMetrics.density
@@ -1499,10 +1528,7 @@ class MainActivity : Activity() {
         box.addView(heading("视频字幕预处理", 22))
         box.addView(hint("对投屏过来的视频先生成字幕再播放。关闭下面的开关后不再预处理，直接播放（没有投屏字幕），立即生效并在下次打开时保持。"))
         switchRow(box, "预处理字幕", "打开时：开始投屏（或跳到没处理过的片段）时先处理「预处理时间 + 一段」的音频，处理完才开始播放；之后会提前处理后面的内容（最多「提前处理」这么多秒，并提前缓存好这段视频），保证正在播放的画面一定有字幕。已经处理过的片段跳回去不会重新处理。直播会先等这么多秒再处理并开始播放。关闭时：不处理、不等待，直接播放，没有投屏字幕。此开关立即生效。",
-            prefs.dlnaPreprocessOn) {
-            prefs.dlnaPreprocessOn = it
-            DlnaService.setPreprocessOn(it)
-        }
+            prefs.dlnaPreprocessOn) { setDlnaPreprocess(it) }
         val preLabel = label("", 12)
         val preSlider = com.google.android.material.slider.Slider(this).apply {
             valueFrom = CastSubtitlePlanner.MIN_PREPROCESS_SEC.toFloat()
@@ -2092,7 +2118,7 @@ class MainActivity : Activity() {
 
     private fun start() {
         startRefused = false
-        if (!prefs.byokReady) return // render() says what is missing
+        if (!prefs.byokReady && !prefs.noLlm) return // render() says what is missing
         // the recognition model of the spoken language: one not downloaded cannot start the session
         val asr = modelFor(prefs.sourceLang)
         if (asr != null && ModelStore.state(filesDir, asr) != ModelStore.State.INSTALLED) {
