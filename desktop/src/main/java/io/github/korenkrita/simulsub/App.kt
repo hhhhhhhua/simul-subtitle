@@ -211,7 +211,7 @@ private fun Home(startError: String?, setStartError: (String?) -> Unit, openTran
         // what is spoken → what the captions are in (a running session: from the next sentence)
         val sources = Lang.SOURCES
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Dropdown(sources.map { it?.zh ?: "不确定（日语或英语）" }, sources.indexOf(prefs.sourceLang).coerceAtLeast(0), modifier = Modifier.weight(1f)) {
+            Dropdown(sources.map { it?.zh ?: "不确定" }, sources.indexOf(prefs.sourceLang).coerceAtLeast(0), modifier = Modifier.weight(1f)) {
                 prefs.sourceLang = sources[it]
             }
             Text("→", color = C.muted, fontSize = 16.sp, modifier = Modifier.padding(horizontal = 10.dp))

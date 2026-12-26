@@ -208,7 +208,7 @@ class MainActivity : Activity() {
         val sources = Lang.SOURCES
         fun weighted(v: View) = v.apply { layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
         // a running session takes a new language from the next sentence
-        box.addView(weighted(dropdown(sources.map { it?.zh ?: "不确定（日语或英语）" }, sources.indexOf(prefs.sourceLang).coerceAtLeast(0), true, wrap = true) {
+        box.addView(weighted(dropdown(sources.map { it?.zh ?: "不确定" }, sources.indexOf(prefs.sourceLang).coerceAtLeast(0), true, wrap = true) {
             if (prefs.sourceLang != sources[it]) { prefs.sourceLang = sources[it]; renderTranslate(); renderHomeModels() }
         }).apply { contentDescription = "视频里说的是" })
         box.addView(TextView(this).apply {
@@ -2014,7 +2014,7 @@ class MainActivity : Activity() {
         for (lang in Lang.SOURCES) {
             val models = AsrModels.forLang(lang)
             root.addView(TextView(this).apply {
-                text = if (lang == null) "不确定（日语或英语）" else "视频里说的是${lang.zh}"
+                text = if (lang == null) "不确定" else "视频里说的是${lang.zh}"
                 textSize = 15f; typeface = android.graphics.Typeface.DEFAULT_BOLD; setTextColor(getColor(R.color.text))
                 setPadding((14 * dpx).toInt(), (6 * dpx).toInt(), 0, (4 * dpx).toInt())
             })

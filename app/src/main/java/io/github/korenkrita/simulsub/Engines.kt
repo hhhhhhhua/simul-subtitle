@@ -3,6 +3,7 @@ package io.github.korenkrita.simulsub
 import android.content.res.AssetManager
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineParaformerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
@@ -21,6 +22,8 @@ import java.io.File
  *   models/asr/ja-en/  encoder.int8.onnx, decoder.onnx, joiner.int8.onnx, tokens.txt  (ReazonSpeech ja-en, 不确定)
  *   models/asr/ja/     model.int8.onnx, tokens.txt  (SenseVoice, Japanese)
  *   models/asr/en/     encoder.int8.onnx, decoder.int8.onnx, tokens.txt  (Whisper base.en)
+ *   models/asr/zh/     model.int8.onnx, tokens.txt  (Paraformer, Chinese)
+ *   models/asr/ko/     encoder.int8.onnx, decoder.int8.onnx, joiner.int8.onnx, tokens.txt  (Zipformer, Korean)
  * Other models of [AsrModels] are downloaded into the app's files (asr/[id]) and read from there.
  *   models/vad/silero_vad.onnx
  */
@@ -90,6 +93,12 @@ class SherpaModels(private val assets: AssetManager, private val threads: Int) {
                 // of real time (measured: Japanese CER 14.4% -> 13.7%)
                 decodingMethod = m.decode ?: "greedy_search",
                 maxActivePaths = 4,
+            )
+            AsrModels.Kind.PARAFORMER -> OfflineRecognizerConfig(
+                modelConfig = OfflineModelConfig(
+                    paraformer = OfflineParaformerModelConfig(dir("model.int8.onnx"), QnnConfig()),
+                    tokens = dir("tokens.txt"), numThreads = threads, modelType = "paraformer",
+                ),
             )
             AsrModels.Kind.QWEN3_ASR -> OfflineRecognizerConfig(
                 // its conv frontend takes a 128-dim feature, not the 80 of the other models

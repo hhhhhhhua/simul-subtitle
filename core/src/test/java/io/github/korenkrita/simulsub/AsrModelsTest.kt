@@ -1,7 +1,6 @@
 package io.github.korenkrita.simulsub
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -14,8 +13,8 @@ class AsrModelsTest {
             val models = AsrModels.forLang(lang)
             assertTrue("$lang has a model", models.isNotEmpty())
             assertTrue("$lang's default is built in", AsrModels.defaultFor(lang)!!.builtIn)
-            // 不确定 has its one model; a download is optional for the others, so only the count is checked
-            if (lang != null) assertTrue("$lang has its models", models.size >= 2)
+            // Japanese and English also offer a model to download; Chinese and Korean have their one built-in
+            if (lang != Lang.ZH && lang != Lang.KO) assertTrue("$lang has its models", models.size >= 2)
             assertTrue("ids are unique", models.map { it.id }.toSet().size == models.size)
         }
     }
@@ -47,6 +46,10 @@ class AsrModelsTest {
                         m.files.any { it.name.startsWith("decoder") } && m.files.any { it.name == "joiner.int8.onnx" })
                     assertTrue("${m.id} decodes by beam", m.decode == "modified_beam_search")
                 }
+                AsrModels.Kind.PARAFORMER -> {
+                    assertTrue("${m.id} has a tokens file", tokens)
+                    assertTrue("${m.id} model", m.files.any { it.name == "model.int8.onnx" })
+                }
                 // its own BPE tokenizer directory instead of a tokens file
                 AsrModels.Kind.QWEN3_ASR -> {
                     assertTrue("${m.id} frontend/encoder/decoder", listOf("conv_frontend.onnx", "encoder.int8.onnx", "decoder.int8.onnx")
@@ -66,7 +69,6 @@ class AsrModelsTest {
         assertEquals(ja.id, AsrModels.picked(Lang.JA, "no-such-model")!!.id)
         val other = AsrModels.forLang(Lang.JA).first { !it.builtIn }
         assertEquals(other.id, AsrModels.picked(Lang.JA, other.id)!!.id)
-        assertNull(AsrModels.picked(Lang.KO, AsrModels.forLang(Lang.KO).firstOrNull()?.id))
     }
 
     @Test

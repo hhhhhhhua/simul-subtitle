@@ -119,7 +119,7 @@ enum class Lang(val code: String, val zh: String, val en: String) {
          * What ReazonSpeech (ja-en, one model, no language setting) is used for. The choice only tells the translator
          * and Jev the language; null = auto: Japanese or English, the translator works it out.
          */
-        val SOURCES: List<Lang?> = listOf(JA, EN, null)
+        val SOURCES: List<Lang?> = listOf(JA, EN, ZH, KO, null)
         fun of(code: String?): Lang? = entries.firstOrNull { it.code == code }
     }
 }

@@ -51,14 +51,16 @@ export JAVA_HOME=<jdk17> ANDROID_HOME=~/Library/Android/sdk
 | `asr/ja/model.int8.onnx` 等 2 个文件 | 约 240 MB | 固定版本的 Hugging Face 仓库 [csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17) | 日文会话的 SenseVoice（指定日语） |
 | `asr/en/encoder.int8.onnx` 等 3 个文件 | 约 160 MB | 固定版本的 Hugging Face 仓库 [csukuangfj/sherpa-onnx-whisper-base.en](https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en) | 英文会话的 Whisper base.en（int8） |
 | `asr/ja-en/encoder.int8.onnx` 等 4 个文件 | 约 77 MB | 固定版本的 Hugging Face 仓库 [csukuangfj/reazonspeech-k2-v2-ja-en](https://huggingface.co/csukuangfj/reazonspeech-k2-v2-ja-en) | 「不确定」会话的 ReazonSpeech 日/英模型 |
+| `asr/zh/model.int8.onnx` 等 2 个文件 | 约 82 MB | 固定版本的 Hugging Face 仓库 [csukuangfj/sherpa-onnx-paraformer-zh-small-2024-03-09](https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-small-2024-03-09) | 中文会话的 FunASR Paraformer 小模型 |
+| `asr/ko/encoder.int8.onnx` 等 4 个文件 | 约 76 MB | 固定版本的 Hugging Face 仓库 [k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24](https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24) | 韩语会话的 Zipformer |
 | `vad/silero_vad.onnx` | 0.6 MB | `sherpa-onnx` GitHub Release（`asr-models`） | Silero VAD 静音检测 |
 | `asr/LICENSE`、`vad/LICENSE` | — | `apache.org` 的 Apache-2.0 原文、`silero-vad` 固定 commit 的 MIT 许可证 | 随模型一同分发许可证 |
 
-上面三套之外的模型（ReazonSpeech 纯日语、Whisper small、Whisper tiny.en）不打包，由用户在手机的「设置 › 字幕 › 语音识别模型」里按需下载。它们和内置模型一样在 `core/src/main/java/io/github/korenkrita/simulsub/AsrModels.kt` 里固定了每个文件的地址、字节数与 SHA-256，下载后逐个校验，不一致就删除重来；新增模型只需在这个列表里加一项。`AsrModelsTest` 会检查每一项都固定了合法的地址、字节数与哈希。
+上面五套之外的模型（ReazonSpeech 纯日语、Whisper small、Whisper tiny.en）不打包，由用户在手机的「设置 › 字幕 › 语音识别模型」里按需下载。它们和内置模型一样在 `core/src/main/java/io/github/korenkrita/simulsub/AsrModels.kt` 里固定了每个文件的地址、字节数与 SHA-256，下载后逐个校验，不一致就删除重来；新增模型只需在这个列表里加一项。`AsrModelsTest` 会检查每一项都固定了合法的地址、字节数与哈希。
 
 ### 三端打包位置
 
-- **Android**：`setup.sh` 将模型复制到 `app/src/main/assets/models/`（不纳入 Git；三套语音模型让安装后的 APK 约 540 MB），`.onnx` 在 APK 内配置为 `noCompress`，由 `sherpa-onnx` 直接从 `assets` 零拷贝读取。
+- **Android**：`setup.sh` 将模型复制到 `app/src/main/assets/models/`（不纳入 Git；五套语音模型让安装后的 APK 约 700 MB），`.onnx` 在 APK 内配置为 `noCompress`，由 `sherpa-onnx` 直接从 `assets` 零拷贝读取。
 - **macOS**：`tools/mac-app/build.sh` 将 `models/asr` 与 `models/vad` 打入 `.app` 的资源目录；直接从源码仓库运行时读取 `./models`（可通过 `-Dsimulsub.models=<目录>` 覆盖）。
 - **Windows**：`tools/win-app/build.sh` 使用 `sha256sum` 校验 `models/asr` 与 `models/vad` 后打入应用资源目录。
 

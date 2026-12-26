@@ -15,6 +15,8 @@ GH=https://github.com/k2-fsa/sherpa-onnx/releases/download
 ASR_EN=https://huggingface.co/csukuangfj/reazonspeech-k2-v2-ja-en/resolve/12b44671ff48b9aed622551d64e02fea9a2cf870
 ASR_JA=https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07
 ASR_WHISPER_EN=https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base.en/resolve/59eea950fc76df2453efb57e6c0fd334548e8ffe
+ASR_ZH=https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-small-2024-03-09/resolve/63ddc3cd0f2810b68289a7b3876e62ef5d53d6df
+ASR_KO=https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24/resolve/4eecf29bd7799383116985ee57ec79239dbab8b4
 
 fetch() { [ -s "$2" ] || { echo "↓ $2"; curl -fL --retry 3 -o "$2.part" "$1" && mv "$2.part" "$2"; }; }
 
@@ -29,13 +31,19 @@ MODELS=(
   "asr/en/encoder.int8.onnx $ASR_WHISPER_EN/base.en-encoder.int8.onnx 29120534 ef6b936f4c9b1d90a3b68634b60c4ed8576b26172b33c2535ec0e933c9edb823"
   "asr/en/decoder.int8.onnx $ASR_WHISPER_EN/base.en-decoder.int8.onnx 130669978 f7162ad6db2dbef16cfaeaa7f945b9d7dd9c1b8d472f6aca82f2273d185e4d41"
   "asr/en/tokens.txt $ASR_WHISPER_EN/base.en-tokens.txt 835554 306cd27f03c1a714eca7108e03d66b7dc042abe8c258b44c199a7ed9838dd930"
+  "asr/zh/model.int8.onnx $ASR_ZH/model.int8.onnx 81828675 3ef6c19369b912f7caf3cef8e545c5ccd1a33d9d7ec792a46668dc41c4b229ec"
+  "asr/zh/tokens.txt $ASR_ZH/tokens.txt 75352 4b2d964e18b9cf139b473003b6698fb2ed9a2a5ec55b93daa677b28f578897aa"
+  "asr/ko/encoder.int8.onnx $ASR_KO/encoder-epoch-99-avg-1.int8.onnx 70784728 8b196d723421a0513c98ec25da2c43420c029e817f5e4a90b29ff80291c0af2b"
+  "asr/ko/decoder.int8.onnx $ASR_KO/decoder-epoch-99-avg-1.int8.onnx 2844692 2cc8c04ea080a657c18ebc59702e6b049cef08163eba5d68ac5bf707925cb0fb"
+  "asr/ko/joiner.int8.onnx $ASR_KO/joiner-epoch-99-avg-1.int8.onnx 2581421 eb654db1ea2cc9d63474855f65958b6059084692a9f2eb4f3812aceb1e416a20"
+  "asr/ko/tokens.txt $ASR_KO/tokens.txt 60246 016bdf0965029263b7ad01b742366ee542ef0bef38261510e8176ff6f2e9e668"
   "vad/silero_vad.onnx $GH/asr-models/silero_vad.onnx 643854 9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"
 )
 # shasum on the Mac, sha256sum in Git Bash on Windows (tools/win-app)
 sha() { if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi; }
 ok() { [ "$(wc -c < "$1" | tr -d ' ')" = "$2" ] && [ "$(sha "$1" | cut -d' ' -f1)" = "$3" ]; }
 
-mkdir -p app/libs models/asr/ja-en models/asr/ja models/asr/en models/vad
+mkdir -p app/libs models/asr/ja-en models/asr/ja models/asr/en models/asr/zh models/asr/ko models/vad
 # the build that links onnxruntime into libsherpa-onnx-jni.so: one 24 MB library instead of 22 + 4.8 MB
 fetch "$GH/v$SHERPA/sherpa-onnx-static-link-onnxruntime-$SHERPA.aar" "app/libs/sherpa-onnx-static-link-onnxruntime-$SHERPA.aar"
 
@@ -54,7 +62,7 @@ fetch https://www.apache.org/licenses/LICENSE-2.0.txt models/asr/LICENSE
 fetch https://raw.githubusercontent.com/snakers4/silero-vad/1e261b036686cd0017d500ee96acd1c4ba572a9d/LICENSE models/vad/LICENSE
 
 A=app/src/main/assets/models
-mkdir -p "$A/asr/ja-en" "$A/asr/ja" "$A/asr/en" "$A/vad"
+mkdir -p "$A/asr/ja-en" "$A/asr/ja" "$A/asr/en" "$A/asr/zh" "$A/asr/ko" "$A/vad"
 for path in $(for m in "${MODELS[@]}"; do echo "${m%% *}"; done) asr/LICENSE vad/LICENSE; do
   cmp -s "models/$path" "$A/$path" || cp "models/$path" "$A/$path"
 done

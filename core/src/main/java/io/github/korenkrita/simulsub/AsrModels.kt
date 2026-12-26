@@ -3,8 +3,8 @@ package io.github.korenkrita.simulsub
 import java.io.File
 
 /**
- * The speech recognition models a user can pick from, per spoken language: the three that ship inside the app, and
- * the others tried here (or wanted) that are downloaded on the phone when picked. Every file's size and SHA-256 is
+ * The speech recognition models a user can pick from, per spoken language: the five that ship inside the app (ja, en,
+ * zh, ko, ja-en), and the others tried here (or wanted) that are downloaded on the phone when picked. Every file's size and SHA-256 is
  * pinned, so a download is either the official model or refused.
  *
  * The catalogue is data only (no platform code): the app and the desktop read it, and [asrSpec] turns an entry into
@@ -24,6 +24,8 @@ object AsrModels {
          * writer would). No usable token times, and a decode costs seconds: [Model.finalOnly].
          */
         QWEN3_ASR("Qwen3-ASR"),
+        /** Paraformer: one CTC model with BPE tokens (English words split by @@) and no usable token times */
+        PARAFORMER("Paraformer"),
     }
 
     /** [url], [size] and [sha256] pin one file of a model. */
@@ -31,8 +33,8 @@ object AsrModels {
 
     /**
      * One recognition model. [dir] is where its files live (under the app's models root or its files directory);
-     * [builtIn] = shipped in the app, no download needed. [lang] null: a model for 不确定 (it hears Japanese and
-     * English). [decode] is the transducer's decoding method (null for the other kinds).
+     * [builtIn] = shipped in the app, no download needed. [lang] null: a model for 不确定 (Japanese or English; the
+     * ReazonSpeech ja-en one hears both, Qwen3-ASR hears many). [decode] is the transducer's decoding method (null for the other kinds).
      */
     class Model(
         val id: String,
@@ -71,6 +73,12 @@ object AsrModels {
     // Qwen/Qwen3-ASR-0.6B, exported to ONNX and quantized to int8 for sherpa-onnx by csukuangfj2; the revision and
     // hashes below are that repo's 2026-03-25 export (all seven files as pinned, sizes summed: 941 MB)
     private const val QWEN3_ASR_JA = "https://huggingface.co/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25/resolve/68818b2313fe77bd06f6a7c5068ff3ef59d02b8a"
+    // FunASR Paraformer (speech_paraformer_asr_nat-zh-cn-16k-common-vocab8358) exported to sherpa-onnx for the phone:
+    // the compact Chinese model measured here (5 s of audio decodes in about 0.1 s, 4 threads)
+    private const val PARAFORMER_ZH_SMALL = "$HF/sherpa-onnx-paraformer-zh-small-2024-03-09/resolve/63ddc3cd0f2810b68289a7b3876e62ef5d53d6df"
+    // zipformer trained on KsponSpeech (johnBamma/icefall-asr-ksponspeech-zipformer-2024-06-24), exported to
+    // sherpa-onnx; int8 encoder 71 MB, 3.5 s of audio decodes in about 0.14 s (4 threads)
+    private const val ZIPFORMER_KO = "https://huggingface.co/k2-fsa/sherpa-onnx-zipformer-korean-2024-06-24/resolve/4eecf29bd7799383116985ee57ec79239dbab8b4"
 
     /** A ReazonSpeech zipformer's four files; [decoderInt8]: its decoder is the int8 quantisation. */
     private fun reazon(base: String, dir: String, decoderInt8: Boolean, builtIn: Boolean) = Model(
@@ -126,11 +134,35 @@ object AsrModels {
                 FileSpec("tokens.txt", "$SENSE_VOICE/tokens.txt", 315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
             )),
         whisper(WHISPER_BASE_EN, "en", "base.en-", Lang.EN, builtIn = true, errorRate = "19.1%", realTime = "0.09–0.17×"),
+        Model(id = "zh", name = "Paraformer 中文", lang = Lang.ZH, kind = Kind.PARAFORMER, dir = "zh", builtIn = true,
+            language = "zh",
+            note = "FunASR Paraformer 中文小模型，中英混说也能听；单句 5 秒约 0.1 秒解完，没有逐词时间戳",
+            errorRate = null, realTime = "0.02×",
+            files = listOf(
+                FileSpec("model.int8.onnx", "$PARAFORMER_ZH_SMALL/model.int8.onnx", 81828675,
+                    "3ef6c19369b912f7caf3cef8e545c5ccd1a33d9d7ec792a46668dc41c4b229ec"),
+                FileSpec("tokens.txt", "$PARAFORMER_ZH_SMALL/tokens.txt", 75352,
+                    "4b2d964e18b9cf139b473003b6698fb2ed9a2a5ec55b93daa677b28f578897aa"),
+            )),
+        Model(id = "ko", name = "Zipformer 韩语", lang = Lang.KO, kind = Kind.TRANSDUCER, dir = "ko", builtIn = true,
+            decode = "modified_beam_search",
+            note = "KsponSpeech 训练的韩语 Zipformer，单句 3.5 秒约 0.14 秒解完；没有逐词时间戳",
+            errorRate = null, realTime = "0.04×",
+            files = listOf(
+                FileSpec("encoder.int8.onnx", "$ZIPFORMER_KO/encoder-epoch-99-avg-1.int8.onnx", 70784728,
+                    "8b196d723421a0513c98ec25da2c43420c029e817f5e4a90b29ff80291c0af2b"),
+                FileSpec("decoder.int8.onnx", "$ZIPFORMER_KO/decoder-epoch-99-avg-1.int8.onnx", 2844692,
+                    "2cc8c04ea080a657c18ebc59702e6b049cef08163eba5d68ac5bf707925cb0fb"),
+                FileSpec("joiner.int8.onnx", "$ZIPFORMER_KO/joiner-epoch-99-avg-1.int8.onnx", 2581421,
+                    "eb654db1ea2cc9d63474855f65958b6059084692a9f2eb4f3812aceb1e416a20"),
+                FileSpec("tokens.txt", "$ZIPFORMER_KO/tokens.txt", 60246,
+                    "016bdf0965029263b7ad01b742366ee542ef0bef38261510e8176ff6f2e9e668"),
+            )),
         reazon(REAZON_JA_EN, "ja-en", decoderInt8 = false, builtIn = true),
         // -- downloaded when picked
         reazon(REAZON_JA, "ja-reazon", decoderInt8 = true, builtIn = false),
-        Model(id = "ja-qwen", name = "Qwen3-ASR 0.6B", lang = Lang.JA, kind = Kind.QWEN3_ASR, dir = "ja-qwen", builtIn = false,
-            note = "30 种语言的多语模型，日语口语和生词比 SenseVoice 准；只用来说完的整句（不显示边说边出的草稿），每句要解码几秒，开始前要多加载一会儿",
+        Model(id = "ja-qwen", name = "Qwen3-ASR 0.6B", lang = null, kind = Kind.QWEN3_ASR, dir = "ja-qwen", builtIn = false,
+            note = "30 种语言的多语模型，日语口语和生词比 ReazonSpeech 准；只用来说完的整句（不显示边说边出的草稿），每句要解码几秒，开始前要多加载一会儿",
             errorRate = null, realTime = null,
             finalOnly = "这个模型只用来说完的整句：先按实际语速把草稿关掉，说完一句才识别、翻译、上屏；开始字幕时多加载几秒。",
             files = listOf(
@@ -151,7 +183,7 @@ object AsrModels {
         whisper(WHISPER_TINY_EN, "en-whisper-tiny", "tiny.en-", Lang.EN, builtIn = false, errorRate = "27.9%", realTime = "0.1–0.2×"),
     )
 
-    /** The models offered for [lang] (null: 不确定, the ja-en one). */
+    /** The models offered for [lang] (null: 不确定). */
     fun forLang(lang: Lang?): List<Model> = ALL.filter { it.lang == lang }
 
     /** The model of [lang] to use when the user picked none: the first built-in one, else the first. */

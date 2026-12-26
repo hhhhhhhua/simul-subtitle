@@ -2,6 +2,7 @@ package io.github.korenkrita.simulsub
 
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineParaformerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineQwen3AsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
@@ -61,6 +62,11 @@ class SherpaModels(private val root: File, private val threads: Int) {
                         .setJoiner(dir("joiner.int8.onnx")).build())
                     .setTokens(dir("tokens.txt")).setNumThreads(threads).setModelType("transducer").build())
                 .setDecodingMethod(m.decode ?: "greedy_search").setMaxActivePaths(4)
+                .build()
+            AsrModels.Kind.PARAFORMER -> OfflineRecognizerConfig.builder()
+                .setOfflineModelConfig(OfflineModelConfig.builder()
+                    .setParaformer(OfflineParaformerModelConfig.builder().setModel(dir("model.int8.onnx")).build())
+                    .setTokens(dir("tokens.txt")).setNumThreads(threads).setModelType("paraformer").build())
                 .build()
             AsrModels.Kind.QWEN3_ASR -> OfflineRecognizerConfig.builder()
                 .setFeatureConfig(FeatureConfig.builder().setSampleRate(16_000).setFeatureDim(128).build())
